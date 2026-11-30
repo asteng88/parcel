@@ -481,64 +481,73 @@ Rectangle {
                               : qsTr("Repackage this locally installed %1 into a native pacman package managed by Arch/Omarchy.").arg((pane.app ? (pane.app.kind || "") : "").toUpperCase())
                     }
 
+                    // Primary full-width AUR Publish / Bump CTA
+                    Rectangle {
+                        visible: pkgShareCard.hasVerifiedPkgbuild
+                        property bool needsBump: Boolean(pane.app && pane.app.aurPublishedPkg &&
+                                                         pane.app.aurPublishedVersion &&
+                                                         pane.app.installedVersion !== pane.app.aurPublishedVersion)
+                        Layout.fillWidth: true
+                        implicitHeight: 34
+                        radius: theme.radius
+                        color: backend.busy ? "#2a2a32" : theme.accent
+                        opacity: aurPubMouse.containsMouse && !backend.busy ? 0.9 : 1.0
+                        clip: true
+
+                        Label {
+                            anchors.fill: parent
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 10
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                            elide: Text.ElideRight
+                            text: {
+                                if (!backend.aurAccountReady)
+                                    return qsTr("Setup & Publish to AUR…")
+                                if (parent.needsBump)
+                                    return qsTr("Bump & Republish %1 to AUR").arg(pane.app.installedVersion || "")
+                                return qsTr("Publish to AUR…")
+                            }
+                            color: backend.busy ? "#8a8a98" : theme.accentForeground
+                            font.pixelSize: 12
+                            font.weight: Font.DemiBold
+                        }
+
+                        MouseArea {
+                            id: aurPubMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            enabled: !backend.busy && Boolean(pane.app)
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                if (!backend.aurAccountReady)
+                                    pane.openAurSetupRequested()
+                                else
+                                    pane.publishAurRequested(pane.app)
+                            }
+                        }
+                    }
+
                     RowLayout {
                         visible: pkgShareCard.hasVerifiedPkgbuild
                         Layout.fillWidth: true
                         spacing: 8
 
                         Rectangle {
-                            property bool needsBump: Boolean(pane.app && pane.app.aurPublishedPkg &&
-                                                             pane.app.aurPublishedVersion &&
-                                                             pane.app.installedVersion !== pane.app.aurPublishedVersion)
                             Layout.fillWidth: true
-                            implicitHeight: 32
-                            radius: theme.radius
-                            color: backend.busy ? "#2a2a32" : theme.accent
-                            opacity: aurPubMouse.containsMouse && !backend.busy ? 0.9 : 1.0
-
-                            Label {
-                                anchors.centerIn: parent
-                                text: {
-                                    if (!backend.aurAccountReady)
-                                        return qsTr("Setup & Publish to AUR…")
-                                    if (parent.needsBump)
-                                        return qsTr("Bump & Republish %1 to AUR").arg(pane.app.installedVersion || "")
-                                    return qsTr("Publish to AUR…")
-                                }
-                                color: backend.busy ? "#8a8a98" : theme.accentForeground
-                                font.pixelSize: 12
-                                font.weight: Font.DemiBold
-                            }
-
-                            MouseArea {
-                                id: aurPubMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                enabled: !backend.busy && Boolean(pane.app)
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: {
-                                    if (!backend.aurAccountReady)
-                                        pane.openAurSetupRequested()
-                                    else
-                                        pane.publishAurRequested(pane.app)
-                                }
-                            }
-                        }
-
-                        Rectangle {
-                            implicitWidth: lintPbLbl.implicitWidth + 14
-                            implicitHeight: 32
+                            Layout.preferredWidth: 1
+                            implicitHeight: 30
                             radius: theme.radius
                             color: lintPbMouse.containsMouse ? "#282834" : "#1e1e27"
                             border.color: "#323242"
                             border.width: 1
 
                             Label {
-                                id: lintPbLbl
                                 anchors.centerIn: parent
-                                text: qsTr("Inspect / Lint")
+                                text: qsTr("Inspect / Lint PKGBUILD")
                                 color: "#d4d8ec"
-                                font.pixelSize: 12
+                                font.pixelSize: 11
+                                font.weight: Font.Medium
                             }
 
                             MouseArea {
@@ -551,19 +560,19 @@ Rectangle {
                         }
 
                         Rectangle {
-                            implicitWidth: openPbLbl.implicitWidth + 14
-                            implicitHeight: 32
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 1
+                            implicitHeight: 30
                             radius: theme.radius
                             color: openPbMouse.containsMouse ? "#282834" : "#1e1e27"
                             border.color: "#323242"
                             border.width: 1
 
                             Label {
-                                id: openPbLbl
                                 anchors.centerIn: parent
-                                text: pane.lastAurExportDir ? qsTr("Folder") : qsTr("Export")
+                                text: pane.lastAurExportDir ? qsTr("Open Export Folder") : qsTr("Export AUR Files")
                                 color: "#c8d0dc"
-                                font.pixelSize: 12
+                                font.pixelSize: 11
                             }
 
                             MouseArea {

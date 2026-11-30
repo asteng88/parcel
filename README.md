@@ -1,68 +1,132 @@
-# Parcel
-
 <p align="center">
-  <img src="pkgbuild/icons/parcel-128.png" alt="Parcel 3D icon" width="96" height="96" />
+  <img src="pkgbuild/icons/parcel-256.png" alt="Parcel 3D Application Icon" width="112" height="112" />
 </p>
 
-![Parcel showing installed apps and pending updates](screenshot.png)
+<h1 align="center">Parcel for Omarchy</h1>
 
-Parcel is a native Omarchy & Arch Linux desktop app (C++ / Qt Quick) for searching, inspecting, converting, installing, updating, publishing, and removing Linux applications across Arch & Omarchy repositories, the AUR, Flathub (Flatpak), GitHub Releases, the web, and your local `~/Downloads` folder.
+<p align="center">
+  <strong>Native Omarchy &amp; Arch Linux App Installer, Cross-Distro Pacman Converter, and AUR Publisher</strong>
+</p>
 
-Every app installed or discovered through Parcel is tracked in `~/.local/share/parcel/installed.json`, with automatic app launcher integration, duplicate-entry prevention & cleanup, native Wayland toggles, online update tracking (even for local downloads and archives), desktop toast notifications, rollback support, and clean uninstalls.
+<p align="center">
+  <a href="https://omarchy.org"><img src="https://img.shields.io/badge/Built%20for-Omarchy-7aa2f7?style=flat-square" alt="Built for Omarchy" /></a>
+  <a href="https://archlinux.org"><img src="https://img.shields.io/badge/Platform-Arch%20Linux-1793d1?style=flat-square&logo=archlinux&logoColor=white" alt="Arch Linux" /></a>
+  <a href="https://hyprland.org"><img src="https://img.shields.io/badge/Desktop-Hyprland%20%2F%20Wayland-58e1ff?style=flat-square" alt="Hyprland / Wayland" /></a>
+  <img src="https://img.shields.io/badge/Stack-C%2B%2B17%20%2F%20Qt%206%20Quick-41cd52?style=flat-square&logo=qt&logoColor=white" alt="C++17 / Qt 6 Quick" />
+  <a href="https://github.com/asteng88/parcel/releases/latest"><img src="https://img.shields.io/github/v/release/asteng88/parcel?style=flat-square&color=f7768e" alt="Latest Release" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-e0af68?style=flat-square" alt="MIT License" /></a>
+</p>
 
-## What it does
+<p align="center">
+  <img src="screenshot.png" alt="Parcel on Omarchy — Installed apps, Wayland toggle, AUR publishing, and rollback" width="960" />
+</p>
 
-- **Search everywhere (best options first)**: Query Arch & Omarchy repositories (`pacman`), the AUR (AUR RPC v5), Flathub (API v2 + `flatpak`), GitHub Releases (`.AppImage`, `.pkg.tar.*`, `.deb`, `.rpm`, and Linux archives), the web (DuckDuckGo + **Scan Page for Linux Downloads**), and your `~/Downloads` folder — or paste any `owner/repo` or GitHub URL directly. Results automatically rank the best native installation options first and grey out options that cannot install cleanly on your system (wrong CPU architecture, missing release assets, or missing prerequisites).
-- **Convert cross-distro packages to native Arch (`pacman`) packages**:
-  - **`.AppImage`**, **Ubuntu/Debian `.deb`**, **Fedora `.rpm`**, and **Linux Archives (`.tar.gz`, `.tar.xz`, `.tar.bz2`, `.tar.zst`, `.zip`)** can be installed locally without root (`~/.local/opt`) or **converted into native Arch `pacman` packages** via `makepkg` + `pacman -U`.
-  - **Automatic ELF dependency detection**: scans extracted binaries with `readelf -d` + `ldconfig` + `pacman -Qo` to populate real Arch `depends=()` in both `PKGBUILD` and `.PKGINFO` (excluding bundled app libraries).
-  - **Preview, edit & lint `PKGBUILD`s**: inspect generated `PKGBUILD`s before converting, edit saved `PKGBUILD`s, and run built-in + `namcap` checks.
-  - **Drag-and-drop & SHA-256 verification**: drop packages straight onto Parcel (or double-click in your file manager); automatically verifies sibling `.sha256` / `SHA256SUMS` files and blocks tampered downloads.
-  - **Arch `.pkg.tar.*`, Flatpak / `.flatpakref`, & shell scripts**: installs natively via `pacman -U`, `flatpak` (auto-installing `flatpak` and adding Flathub if needed), or with safety confirmation for shell installers.
-- **Built-in AUR Publishing & Account Auto-Setup**:
-  - One-click **Auto-Setup New AUR Account** in Options (`O` / `Ctrl+,`) generates a dedicated Ed25519 SSH key, configures `~/.ssh/config`, saves a portable `0600` credentials backup (exportable & re-importable on future machines), copies your public key, and opens `aur.archlinux.org/register`.
-  - Publish verified converted packages directly to the AUR (with `# Maintainer:` header, real `sha256sums`, and `.SRCINFO`) and **Bump & Republish** on future updates.
-- **App launcher hygiene & Hyprland/Omarchy polish**:
-  - Infers or lets you choose the FreeDesktop XDG Main Category, refreshes desktop/icon caches, **automatically prevents duplicate `.desktop` entries**, and includes a **Clean Duplicates** review dialog for broken or duplicate launchers.
-  - Per-app **Force native Wayland (`--ozone-platform-hint=auto`)** toggle for crisp HiDPI rendering on Hyprland.
-  - Post-install cleanup prompt when a newer version doesn't overwrite an older install (uninstalls old app, menu entry, and old download).
-- **Updates, Rollback & System Maintenance**:
-  - Checks repo packages (`checkupdates`), AUR packages, Flatpaks, GitHub Releases, and custom online sources (`latest-linux.yml`, GitHub, AUR, download pages), with desktop toast notifications (`notify-send`).
-  - Saves the previous built `.pkg.tar.zst` for **1-click Roll Back** on converted packages.
-  - Built-in **Arch & Omarchy Maintenance** card in Options: remove orphaned packages, prune `pacman`/`yay` caches (`paccache -rk2`), and create pre-upgrade **Snapper** snapshots.
-- **Omarchy native**: Follows your Omarchy theme accent, Hyprland corner rounding, and Omarchy language setting live.
+---
 
-## Install from Release
+## Built for Omarchy & Arch Linux
 
-Download the latest `parcel-*-x86_64.pkg.tar.zst` from [GitHub Releases](https://github.com/asteng88/parcel/releases) and install with `pacman`:
+**Parcel** is a fast, native **C++17 / Qt Quick** desktop application crafted specifically for **Omarchy** and **Arch Linux**. It unifies discovering, verifying, converting, installing, updating, and publishing Linux apps into a single keyboard-first desktop experience that feels right at home on Hyprland:
 
-```sh
+- **Follows Omarchy live** — adapts automatically to your Omarchy theme accent (`~/.config/omarchy/current/theme/colors.toml`), Hyprland corner rounding (`hyprctl`), and Omarchy system language.
+- **Native Arch first** — always ranks native Omarchy & Arch `pacman` packages above AUR, Flatpak, GitHub Releases, and cross-distro formats, and greys out options that won't install cleanly on your architecture or setup.
+- **Cross-distro to native `pacman` conversion** — converts `.AppImage`, Ubuntu/Debian `.deb`, Fedora `.rpm`, and Linux `.tar.*`/`.zip` archives into native Arch packages (`makepkg` + `pacman -U`) with automatic ELF dependency detection (`readelf -d` → `depends=()`).
+- **Zero launcher clutter** — automatically prevents duplicate `.desktop` entries, detects broken launchers with one-click **Clean Duplicates**, and offers a per-app **Force native Wayland (`--ozone-platform-hint=auto`)** toggle for crisp HiDPI rendering on Hyprland.
+
+---
+
+## Screenshots
+
+### Installed Apps, Wayland Flags, AUR Publishing & Rollback
+![Installed Apps](docs/screenshots/installed.png)
+
+### Multi-Source Discover (Best Options First)
+![Discover Multi-Source Search](docs/screenshots/discover.png)
+
+### Downloads Inspector, SHA-256 Verification & Pacman Conversion
+![Downloads Inspector and Conversion](docs/screenshots/downloads.png)
+
+### Parcel Options, AUR Account Auto-Setup & Omarchy Maintenance
+![Options, AUR Auto-Setup and Maintenance](docs/screenshots/options.png)
+
+---
+
+## Key Features
+
+### Multi-Source Discovery (Best Options First)
+- Searches **Omarchy & Arch repositories** (`pacman`), **AUR** (AUR RPC v5), **Flathub / Flatpak** (API v2 + `flatpak`), **GitHub Releases** (`.pkg.tar.*`, `.AppImage`, `.deb`, `.rpm`, `.tar.*`/`.zip`, `.flatpakref`), **DuckDuckGo Web Search** with **Scan Page for Linux Downloads**, and your local **`~/Downloads`** folder.
+- Paste any `owner/repo` or GitHub URL directly to inspect compatible Linux release assets.
+- Incompatible architectures (e.g. `arm64` on `x86_64`), repos with no Linux releases, or missing prerequisites are automatically greyed out with a clear reason and sorted to the bottom.
+
+### Cross-Distro Package Inspector & Native Pacman Converter
+- **`.AppImage`**: install locally without root (`~/.local/share/parcel/apps/`) or unpack natively via `--appimage-extract` into a FUSE-free `/opt/<app>` Arch `pacman` package.
+- **Linux Archives (`.tar.gz`, `.tar.xz`, `.tar.bz2`, `.tar.zst`, `.zip`)**: auto-inspects Electron `product.json`, `package.json`, `app.asar` (including binary ASAR icon extraction), `app-update.yml`, executables, CLI wrappers, URL schemes, and `chrome-sandbox`.
+- **Ubuntu/Debian `.deb` & Fedora `.rpm`**: inspects metadata, desktop files, icons, and `chrome-sandbox`; extract locally to `~/.local/opt/<slug>` or convert directly into a native Arch `pacman` package.
+- **Automatic ELF Dependency Detection**: scans extracted ELF binaries with `readelf -d`, ignores bundled libraries, maps external `.so` dependencies via `ldconfig` + `pacman -Qoq`, and bakes real `depends=()` into both `PKGBUILD` and `.PKGINFO`.
+- **Editable `PKGBUILD` Preview & Linting**: preview generated `PKGBUILD`s before converting, edit saved `PKGBUILD`s, and run built-in + `namcap` checks.
+- **Drag-and-Drop & SHA-256 Verification**: drag files directly onto Parcel (or double-click in your file manager); auto-verifies sibling `.sha256` / `SHA256SUMS` files and blocks tampered downloads.
+
+### Built-In AUR Publishing & Credentials Backup
+- **Auto-Setup New AUR Account** (`Options` → `O` or `Ctrl+,`): generates a dedicated Ed25519 SSH key (`~/.ssh/parcel_aur_ed25519`), adds a managed `Host aur.archlinux.org` block to `~/.ssh/config`, saves a portable `0600` credentials backup bundle, copies your public key to the clipboard, and opens `aur.archlinux.org/register`.
+- **Export & Import Credentials Backup**: back up your AUR profile and SSH keypair (`0600`) to restore on any future Omarchy or Arch installation in one click.
+- **Publish & Bump to AUR**: push verified converted packages directly to `ssh://aur@aur.archlinux.org/<name>-bin.git` with `# Maintainer:` header, real `sha256sums`, and `.SRCINFO`, plus 1-click **Bump & Republish** on newer versions.
+
+### Launcher Hygiene, Updates, Rollback & Omarchy Maintenance
+- **Automatic Duplicate Prevention & Cleanup**: detects and removes broken or duplicate `.desktop` files in `~/.local/share/applications/` automatically and via the **Clean Duplicates** review dialog.
+- **Previous-Version Cleanup Prompt**: when a newer version installs alongside an older version without overwriting it, Parcel prompts to uninstall the old version, clean its launcher entry, and delete the old download.
+- **1-Click Rollback**: preserves the previous converted `.pkg.tar.zst` so you can roll back immediately if an update regresses.
+- **Arch & Omarchy Maintenance Card**: inspect and remove orphaned packages (`pacman -Qtdq`), prune `pacman` (`paccache -rk2`) and `yay` caches, and create pre-upgrade **Snapper** snapshots.
+
+---
+
+## Install on Omarchy / Arch Linux
+
+### Option 1 — Prebuilt Arch Package (Recommended)
+
+Download `parcel-0.2.0-1-x86_64.pkg.tar.zst` (and optional `.sha256`) from [GitHub Releases](https://github.com/asteng88/parcel/releases/latest):
+
+```bash
+sha256sum -c parcel-0.2.0-1-x86_64.pkg.tar.zst.sha256
 sudo pacman -U parcel-0.2.0-1-x86_64.pkg.tar.zst
 ```
 
-## Keyboard shortcuts
+### Option 2 — Build & Install from Source
+
+```bash
+git clone https://github.com/asteng88/parcel.git
+cd parcel
+./bin/build
+./bin/test
+./bin/install
+```
+
+---
+
+## Keyboard Shortcuts
 
 | Key | Action |
 | --- | --- |
-| `1` / `2` / `3` | Switch between Installed, Discover, and Downloads |
-| `/` or `Ctrl+F` / `Ctrl+K` | Jump to search |
+| `1` / `2` / `3` | Switch between **Installed**, **Discover**, and **Downloads** |
+| `/` or `Ctrl+F` / `Ctrl+K` | Focus search |
 | `Space` | Install, scan page, update selected app, or check updates |
-| `U` | Check all Parcel apps for updates |
+| `U` | Check all tracked apps for updates |
 | `Shift+U` | Update all outdated apps |
-| `D` | Discover existing AppImages, local installs & Flatpaks |
+| `D` | Discover existing AppImages, `~/.local/opt` apps & Flatpaks |
 | `X` | Uninstall selected app |
 | `J` / `K` | Move selection down / up |
-| `L` | Toggle the Activity Log drawer |
-| `O` or `Ctrl+,` | Toggle Parcel & AUR Options |
+| `L` | Toggle Activity Log drawer |
+| `O` or `Ctrl+,` | Open Parcel, AUR Publishing & Maintenance Options |
 | `?` | Toggle keyboard shortcuts overlay |
 | `Esc` | Close overlay, blur search, or close Activity Log |
-| `Q` or `Ctrl+Q` | Quit Parcel (asks first if busy) |
+| `Q` or `Ctrl+Q` | Quit Parcel (prompts if an operation is running) |
 
-## CLI
+---
 
-Parcel also works without a display for scripts and agents:
+## Headless CLI & Agent Skill
 
-```sh
+Parcel runs cleanly without a display (`QT_QPA_PLATFORM=offscreen`) for scripts and coding agents:
+
+```bash
+parcel --version
 parcel list --json
 parcel discover --json
 parcel downloads --json
@@ -73,14 +137,17 @@ parcel skill install
 parcel open
 ```
 
-## Build, test, and install
+---
 
-```sh
-./bin/build
-./bin/test
-./bin/install
-```
+## Repository Tags & Topics
+
+`omarchy` · `arch-linux` · `archlinux` · `pacman` · `aur` · `hyprland` · `wayland` · `qt6` · `qml` · `cpp17` · `appimage` · `flatpak` · `package-manager` · `linux-desktop`
+
+---
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+Released under the **MIT License** — see [LICENSE](LICENSE) for full details.
+
+- Copyright © 2026 `asteng88`
+- Theme, translator, and Omarchy app scaffolding adapted from Omacut and Monologue, Copyright © David Heinemeier Hansson.
