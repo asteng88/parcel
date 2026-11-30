@@ -1,0 +1,5 @@
+{
+  "%n apps": { "one": "%n app", "other": "%n apps" },
+  "%n updates available": { "one": "%n update available", "other": "%n updates available" },
+  "%n results": { "one": "%n result", "other": "%n results" }
+}

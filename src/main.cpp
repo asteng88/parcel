@@ -1,0 +1,63 @@
+// Parcel — search, install, update, and remove apps on Omarchy.
+
+#include <QGuiApplication>
+#include <QIcon>
+#include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QQuickStyle>
+#include <QUrl>
+
+#include "askpass.h"
+#include "backend.h"
+#include "cli.h"
+#include "theme.h"
+#include "translator.h"
+
+int main(int argc, char *argv[]) {
+    // When sudo spawns Parcel as SUDO_ASKPASS, return the session password from
+    // the parent Parcel instance over its private 0600 socket and exit.
+    if (qEnvironmentVariableIsSet("PARCEL_ASKPASS_SOCKET"))
+        return AskpassServer::runAskpassClient(qEnvironmentVariable("PARCEL_ASKPASS_SOCKET"));
+
+    QStringList rawArgs;
+    rawArgs.reserve(argc);
+    for (int i = 0; i < argc; ++i)
+        rawArgs.append(QString::fromLocal8Bit(argv[i]));
+
+    const bool cliMode = Cli::isCliCommand(rawArgs);
+    if (cliMode && qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM"))
+        qputenv("QT_QPA_PLATFORM", "offscreen");
+
+    QGuiApplication app(argc, argv);
+    app.setApplicationName("parcel");
+    app.setApplicationVersion("0.1.0");
+
+    if (cliMode)
+        return Cli::run(app.arguments());
+
+    // Matches the window to parcel.desktop, so the compositor (Wayland app_id)
+    // and the launcher pick up the installed icon.
+    app.setDesktopFileName("parcel");
+    app.setWindowIcon(QIcon::fromTheme("parcel"));
+
+    QQuickStyle::setStyle("Material");
+
+    // Installed before anything is translated, and every qsTr() binding is
+    // re-evaluated when the Omarchy language changes.
+    Translator translator;
+    app.installTranslator(&translator);
+
+    Theme theme;
+    Backend backend;
+
+    QQmlApplicationEngine engine;
+    QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
+    engine.rootContext()->setContextProperty("translator", &translator);
+    engine.rootContext()->setContextProperty("theme", &theme);
+    engine.rootContext()->setContextProperty("backend", &backend);
+    engine.load(QUrl("qrc:/Main.qml"));
+    if (engine.rootObjects().isEmpty())
+        return 1;
+
+    return app.exec();
+}

@@ -1,0 +1,19 @@
+[Desktop Entry]
+Type=Application
+Name=Parcel
+Name[da]=Parcel
+Name[de]=Parcel
+Name[es]=Parcel
+Name[fr]=Parcel
+Name[pt_BR]=Parcel
+Comment=Search, install, update, and remove apps on Omarchy
+Comment[da]=Søg efter, installer, opdater og fjern apps på Omarchy
+Comment[de]=Apps auf Omarchy suchen, installieren, aktualisieren und entfernen
+Comment[es]=Busca, instala, actualiza y desinstala apps en Omarchy
+Comment[fr]=Rechercher, installer, mettre à jour et supprimer des apps sur Omarchy
+Comment[pt_BR]=Pesquise, instale, atualize e remova apps no Omarchy
+Exec=parcel %f
+Icon=parcel
+Terminal=false
+Categories=System;Utility;PackageManager;
+StartupWMClass=parcel
