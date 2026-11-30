@@ -351,11 +351,34 @@ ApplicationWindow {
                             id: checkRow
                             anchors.centerIn: parent
                             spacing: 6
-                            BusyIndicator {
+                            Item {
                                 visible: backend.checkingUpdates
-                                running: backend.checkingUpdates
-                                implicitWidth: 16
-                                implicitHeight: 16
+                                implicitWidth: 14
+                                implicitHeight: 14
+                                Rectangle {
+                                    anchors.fill: parent
+                                    radius: 7
+                                    color: "transparent"
+                                    border.width: 2
+                                    border.color: "#383846"
+                                }
+                                Rectangle {
+                                    width: 6
+                                    height: 6
+                                    radius: 3
+                                    color: theme.accent
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    anchors.top: parent.top
+                                    anchors.topMargin: -1
+                                    transformOrigin: Item.Center
+                                }
+                                RotationAnimator on rotation {
+                                    from: 0
+                                    to: 360
+                                    duration: 900
+                                    loops: Animation.Infinite
+                                    running: backend.checkingUpdates
+                                }
                             }
                             Label {
                                 text: backend.checkingUpdates ? qsTr("Checking…") : qsTr("Check Updates")
@@ -503,11 +526,33 @@ ApplicationWindow {
                     anchors.rightMargin: 20
                     spacing: 12
 
-                    BusyIndicator {
+                    Item {
                         visible: backend.busy && backend.busyProgress < 0
-                        running: visible
-                        implicitWidth: 18
-                        implicitHeight: 18
+                        implicitWidth: 16
+                        implicitHeight: 16
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: 8
+                            color: "transparent"
+                            border.width: 2
+                            border.color: "#2e2e3a"
+                        }
+                        Rectangle {
+                            width: 6
+                            height: 6
+                            radius: 3
+                            color: theme.accent
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            anchors.top: parent.top
+                            anchors.topMargin: -1
+                        }
+                        RotationAnimator on rotation {
+                            from: 0
+                            to: 360
+                            duration: 900
+                            loops: Animation.Infinite
+                            running: backend.busy && backend.busyProgress < 0
+                        }
                     }
 
                     Label {
@@ -969,29 +1014,83 @@ ApplicationWindow {
                                     Layout.fillWidth: true
                                     spacing: 10
 
-                                    TextField {
-                                        id: searchField
+                                    Rectangle {
                                         Layout.fillWidth: true
                                         Layout.preferredHeight: 40
-                                        placeholderText: qsTr("Search repos, AUR, or GitHub (e.g. ripgrep, owner/repo)…")
-                                        placeholderTextColor: "#6e6e80"
-                                        color: "#f4f4f8"
-                                        font.pixelSize: 14
-                                        leftPadding: 14
-                                        rightPadding: 14
-                                        topPadding: 0
-                                        bottomPadding: 0
-                                        verticalAlignment: TextInput.AlignVCenter
-                                        Material.roundedScale: theme.radius
-                                        background: Rectangle {
-                                            radius: theme.radius
-                                            color: "#0e0e10"
-                                            border.color: searchField.activeFocus ? theme.accent : "#2c2c37"
-                                            border.width: 1
+                                        radius: theme.radius
+                                        color: "#0e0e10"
+                                        border.color: searchField.activeFocus ? theme.accent : "#2c2c37"
+                                        border.width: 1
+
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.IBeamCursor
+                                            onClicked: searchField.forceActiveFocus()
                                         }
-                                        onAccepted: {
-                                            win.selectedSearchIndex = 0
-                                            backend.search(text)
+
+                                        RowLayout {
+                                            anchors.fill: parent
+                                            anchors.leftMargin: 14
+                                            anchors.rightMargin: 10
+                                            spacing: 8
+
+                                            Item {
+                                                Layout.fillWidth: true
+                                                Layout.fillHeight: true
+                                                clip: true
+
+                                                Text {
+                                                    anchors.fill: parent
+                                                    verticalAlignment: Text.AlignVCenter
+                                                    visible: searchField.text.length === 0
+                                                    text: qsTr("Search repos, AUR, or GitHub (e.g. ripgrep, owner/repo)…")
+                                                    color: "#6e6e80"
+                                                    font.pixelSize: 14
+                                                    elide: Text.ElideRight
+                                                }
+
+                                                TextInput {
+                                                    id: searchField
+                                                    anchors.fill: parent
+                                                    verticalAlignment: TextInput.AlignVCenter
+                                                    color: "#f4f4f8"
+                                                    selectionColor: theme.accent
+                                                    selectedTextColor: theme.accentForeground
+                                                    font.pixelSize: 14
+                                                    selectByMouse: true
+                                                    onAccepted: {
+                                                        win.selectedSearchIndex = 0
+                                                        backend.search(text)
+                                                    }
+                                                }
+                                            }
+
+                                            Rectangle {
+                                                visible: searchField.text.length > 0
+                                                implicitWidth: 22
+                                                implicitHeight: 22
+                                                radius: Math.min(4, theme.radius)
+                                                color: clearSearchMouse.containsMouse ? "#252530" : "transparent"
+
+                                                Label {
+                                                    anchors.centerIn: parent
+                                                    text: "×"
+                                                    color: "#88889c"
+                                                    font.pixelSize: 15
+                                                }
+
+                                                MouseArea {
+                                                    id: clearSearchMouse
+                                                    anchors.fill: parent
+                                                    hoverEnabled: true
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: {
+                                                        searchField.text = ""
+                                                        backend.search("")
+                                                        searchField.forceActiveFocus()
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
 
