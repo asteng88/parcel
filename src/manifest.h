@@ -7,20 +7,39 @@
 #include <optional>
 
 struct ParcelApp {
-    QString id;                // Unique key: "repo:<pkg>", "aur:<pkg>", "github:<owner/repo>"
-    QString name;              // Package name or repository name
+    QString id;                // Unique key: "repo:<pkg>", "aur:<pkg>", "flatpak:<appId>", "github:<owner/repo>", "local:<slug>", "archive:<slug>", "deb:<slug>"
+    QString name;              // Package name, slug, or repository name
     QString displayName;       // Friendly name shown in the UI
-    QString source;            // "repo", "aur", or "github"
-    QString repository;        // "extra", "omarchy", "aur", or "owner/repo"
+    QString source;            // "repo", "aur", "flatpak", "github", "local", "web"
+    QString kind;              // "repo", "aur", "flatpak", "appimage", "archive", "deb", "pkg", "script"
+    QString installMode;       // "default", "archive_local", "archive_pkg", "deb_local", "deb_pkg", "flatpak_user", "flatpak_system"
+    QString packageId;         // Native pacman pkgname, Flatpak app ID, or slug
+    QString repository;        // "extra", "omarchy", "aur", "flathub", "owner/repo", "appimage", "archive", "deb"
     QString description;
-    QString url;
+    QString url;               // Homepage or release URL
+    QString downloadUrl;       // Last download URL used
+    QString githubRepo;        // Linked GitHub "owner/repo" for update tracking
+    QString aurPkgbase;        // Linked AUR pkgbase for online update tracking of local apps
+    QString updateFeedUrl;     // Embedded or custom update feed / download page URL
+    QString updateSourceLabel; // Human-readable online source label (e.g. "GitHub (owner/repo)")
+    QString updateUrl;         // Resolved direct download URL for available update
+    QString updateNote;        // Status text (e.g. "Up to date (GitHub)", "Update available: 2.0")
     QString installedVersion;
     QString latestVersion;
     QString installedAt;       // ISO-8601 UTC timestamp
-    QString binaryPath;        // Local path for GitHub AppImage installs
-    QString symlinkPath;       // ~/.local/bin/<slug> for GitHub AppImage installs
-    QString desktopPath;       // ~/.local/share/applications/parcel-<slug>.desktop
+    QString binaryPath;        // Local executable/AppImage or ~/.local/opt/<slug> directory
+    QString localPath;         // Original downloaded file or local install dir
+    QString symlinkPath;       // ~/.local/bin/<slug>
+    QString desktopPath;       // ~/.local/share/applications/*.desktop
     QString assetName;         // Downloaded release asset filename
+    QString pkgbuildPath;      // Verified PKGBUILD directory for converted pacman packages
+    QString previousPkgPath;   // Last built .pkg.tar.* kept for 1-click rollback
+    QString previousVersion;   // Version of previousPkgPath for rollback button label
+    QString aurPublishedPkg;   // Published AUR package name (e.g. "foo-bin")
+    QString aurPublishedVersion; // Last version pushed to AUR (for 1-click bump & republish)
+    bool waylandForced = false; // True when --ozone-platform-hint=auto is enabled on launcher entry
+    bool inMenu = false;       // Live-verified visibility in application launcher
+    QString menuCategory;      // Resolved XDG Main Category (e.g. "Development", "Office")
     bool updateAvailable = false;
     bool missingFromSystem = false;
 

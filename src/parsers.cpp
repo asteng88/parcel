@@ -1,10 +1,14 @@
 #include "parsers.h"
 
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QSet>
 #include <QSysInfo>
+#include <QUrl>
+#include <QUrlQuery>
 #include <algorithm>
 
 QVariantMap SearchResult::toVariantMap() const {
@@ -13,19 +17,227 @@ QVariantMap SearchResult::toVariantMap() const {
         {"name", name},
         {"displayName", displayName.isEmpty() ? name : displayName},
         {"source", source},
+        {"kind", kind.isEmpty() ? source : kind},
         {"repository", repository},
+        {"packageId", packageId.isEmpty() ? name : packageId},
         {"version", version},
         {"description", description},
         {"url", url},
+        {"downloadUrl", downloadUrl},
+        {"localPath", localPath},
+        {"filePath", localPath},
+        {"assetName", assetName},
+        {"arch", arch},
         {"maintainer", maintainer},
+        {"sizeBytes", sizeBytes},
+        {"sizeLabel", sizeBytes > 0 ? Parsers::formatByteSize(sizeBytes) : QString()},
         {"votesOrStars", votesOrStars},
         {"installedOnSystem", installedOnSystem},
         {"installedByParcel", installedByParcel},
         {"outOfDate", outOfDate},
+        {"installable", installable},
+        {"unavailableReason", unavailableReason},
+        {"installScore", installScore},
     };
 }
 
 namespace Parsers {
+
+namespace {
+
+QStringList archAliases(const QString &arch) {
+    if (arch == "x86_64")
+        return {"x86_64", "amd64", "x64", "linux64", "64bit", "64-bit"};
+    if (arch == "aarch64")
+        return {"aarch64", "arm64"};
+    return {arch};
+}
+
+QStringList wrongArchTokens(const QString &arch) {
+    if (arch == "x86_64")
+        return {"aarch64", "arm64", "armv7", "armhf", "ppc64", "s390x", "riscv", "i386", "i686", "386"};
+    if (arch == "aarch64")
+        return {"x86_64", "amd64", "x64", "i386", "i686", "ppc64", "s390x", "riscv"};
+    return {};
+}
+
+QString decodeHtmlEntities(QString text) {
+    text.replace("&amp;", "&");
+    text.replace("&lt;", "<");
+    text.replace("&gt;", ">");
+    text.replace("&quot;", "\"");
+    text.replace("&#39;", "'");
+    text.replace("&#x27;", "'");
+    text.replace("&nbsp;", " ");
+    static const QRegularExpression numEntRe(R"(&#(\d+);)");
+    auto it = numEntRe.globalMatch(text);
+    QVector<QPair<QString, QString>> replacements;
+    while (it.hasNext()) {
+        const auto m = it.next();
+        bool ok = false;
+        const int code = m.captured(1).toInt(&ok);
+        if (ok && code > 0 && code < 0x10000)
+            replacements.append({m.captured(0), QString(QChar(code))});
+    }
+    for (const auto &r : replacements)
+        text.replace(r.first, r.second);
+    return text;
+}
+
+QString stripHtmlTags(QString html) {
+    static const QRegularExpression tagRe(R"(<[^>]*>)");
+    html.remove(tagRe);
+    html = decodeHtmlEntities(html);
+    static const QRegularExpression wsRe(R"(\s+)");
+    html.replace(wsRe, " ");
+    return html.trimmed();
+}
+
+} // namespace
+
+QString hostArch() {
+    const QString m = QSysInfo::currentCpuArchitecture().toLower();
+    if (m == "x86_64" || m == "amd64")
+        return QStringLiteral("x86_64");
+    if (m == "aarch64" || m == "arm64")
+        return QStringLiteral("aarch64");
+    return m;
+}
+
+QString classifyFilename(const QString &fileName) {
+    const QString lower = fileName.trimmed().toLower();
+    if (lower.isEmpty())
+        return {};
+
+    static const QStringList kIgnoredExts = {
+        ".sha256", ".sha512", ".md5", ".sig", ".asc", ".zsync",
+        ".part", ".crdownload", ".tmp", ".exe", ".msi", ".dmg",
+        ".pkg", ".blockmap", ".pdf", ".txt", ".md"
+    };
+    for (const QString &ext : kIgnoredExts) {
+        if (lower.endsWith(ext))
+            return {};
+    }
+
+    if (lower.endsWith(".appimage"))
+        return QStringLiteral("appimage");
+
+    static const QRegularExpression archPkgRe(
+        R"(\.pkg\.tar(?:\.(?:zst|xz|gz|bz2|lz4|lzo|lz|z))?$)");
+    if (archPkgRe.match(lower).hasMatch())
+        return QStringLiteral("pkg");
+
+    if (lower.endsWith(".deb"))
+        return QStringLiteral("deb");
+
+    if (lower.endsWith(".rpm"))
+        return QStringLiteral("rpm");
+
+    if (lower.endsWith(".flatpakref"))
+        return QStringLiteral("flatpakref");
+
+    for (const char *ext : {".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tbz2", ".tar.zst", ".zip"}) {
+        if (lower.endsWith(QLatin1String(ext)))
+            return QStringLiteral("archive");
+    }
+
+    for (const char *ext : {".sh", ".run", ".bin"}) {
+        if (lower.endsWith(QLatin1String(ext)))
+            return QStringLiteral("script");
+    }
+
+    return {};
+}
+
+bool isLinuxAssetName(const QString &fileName, const QString &arch) {
+    const QString lower = fileName.toLower();
+    const QString kind = classifyFilename(lower);
+    if (kind.isEmpty())
+        return false;
+
+    static const QStringList kNonLinux = {
+        "windows", "win32", "win64", "mingw", "msvc", "macos", "darwin",
+        "osx", "apple", "android", "ios", "freebsd", "openbsd", "netbsd"
+    };
+    for (const QString &tok : kNonLinux) {
+        if (lower.contains(tok))
+            return false;
+    }
+
+    const QString targetArch = arch.isEmpty() ? hostArch() : arch.toLower();
+    const QString normArch = (targetArch.contains("arm64") || targetArch.contains("aarch64"))
+                                 ? QStringLiteral("aarch64")
+                                 : QStringLiteral("x86_64");
+    for (const QString &tok : wrongArchTokens(normArch)) {
+        if (lower.contains(tok))
+            return false;
+    }
+
+    if (kind == "pkg" || kind == "appimage" || kind == "deb" || kind == "rpm" || kind == "flatpakref")
+        return true;
+
+    // For archives / scripts, exclude source tarballs and require Linux or matching arch hints.
+    if (lower.contains("-src.") || lower.contains("_src.") || lower.contains("source") || lower.contains("sources"))
+        return false;
+
+    QStringList hints = {"linux", "arch", "ubuntu", "debian", "fedora", "gnu"};
+    hints.append(archAliases(normArch));
+    for (const QString &tok : hints) {
+        if (lower.contains(tok))
+            return true;
+    }
+    return false;
+}
+
+int assetRank(const QString &kind, const QString &fileName, const QString &arch, const QString &preferKind) {
+    const QString lower = fileName.toLower();
+    const QString targetArch = arch.isEmpty() ? hostArch() : arch.toLower();
+    const QString normArch = (targetArch.contains("arm64") || targetArch.contains("aarch64"))
+                                 ? QStringLiteral("aarch64")
+                                 : QStringLiteral("x86_64");
+
+    int base = 10;
+    if (kind == "pkg") base = 100;
+    else if (kind == "appimage") base = 92;
+    else if (kind == "flatpakref") base = 80;
+    else if (kind == "archive") base = 70;
+    else if (kind == "deb") base = 65;
+    else if (kind == "rpm") base = 62;
+    else if (kind == "script") base = 35;
+
+    if (!preferKind.isEmpty()) {
+        if (kind == preferKind)
+            base += 40;
+        else if ((preferKind == "archive" || preferKind == "deb" || preferKind == "rpm" || preferKind == "pkg") &&
+                 (kind == "pkg" || kind == "archive" || kind == "deb" || kind == "rpm"))
+            base += 15;
+    }
+
+    for (const QString &tok : archAliases(normArch)) {
+        if (lower.contains(tok)) {
+            base += 15;
+            break;
+        }
+    }
+    if (lower.contains("arch")) base += 15;
+    if (lower.contains("linux")) base += 10;
+    if (lower.contains("musl")) base -= 5;
+    return base;
+}
+
+QString extractVersionFromText(const QString &text) {
+    if (text.isEmpty())
+        return {};
+    static const QRegularExpression archNoiseRe(
+        R"((?:x86_64|amd64|arm64|aarch64|fc\d+|el\d+|win64|win32|64bit|32bit))",
+        QRegularExpression::CaseInsensitiveOption);
+    QString cleaned = text;
+    cleaned.replace(archNoiseRe, " ");
+    static const QRegularExpression verRe(R"((?:^|[^0-9A-Za-z])v?(\d+\.\d+(?:\.\d+){0,2})(?:$|[^0-9]))");
+    if (auto m = verRe.match(cleaned); m.hasMatch())
+        return m.captured(1);
+    return {};
+}
 
 QVector<SearchResult> parsePacmanSearch(const QString &output) {
     QVector<SearchResult> results;
@@ -43,11 +255,14 @@ QVector<SearchResult> parsePacmanSearch(const QString &output) {
 
         SearchResult item;
         item.source = "repo";
+        item.kind = "repo";
         item.repository = match.captured(1);
         item.name = match.captured(2);
         item.displayName = item.name;
+        item.packageId = item.name;
         item.id = "repo:" + item.name;
         item.version = match.captured(3);
+        item.arch = hostArch();
         const QString rest = match.captured(4);
         item.installedOnSystem = rest.contains("[installed");
 
@@ -91,9 +306,11 @@ QVector<SearchResult> parseAurSearchJson(const QByteArray &json, QString *error)
         const QJsonObject obj = val.toObject();
         SearchResult item;
         item.source = "aur";
+        item.kind = "aur";
         item.repository = "aur";
         item.name = obj.value("Name").toString();
         item.displayName = item.name;
+        item.packageId = obj.value("PackageBase").toString(item.name);
         item.id = "aur:" + item.name;
         item.version = obj.value("Version").toString();
         item.description = obj.value("Description").toString();
@@ -102,6 +319,7 @@ QVector<SearchResult> parseAurSearchJson(const QByteArray &json, QString *error)
             item.url = "https://aur.archlinux.org/packages/" + item.name;
         item.maintainer = obj.value("Maintainer").toString();
         item.votesOrStars = obj.value("NumVotes").toInt();
+        item.arch = hostArch();
         item.outOfDate = !obj.value("OutOfDate").isNull() && obj.value("OutOfDate").toInt() > 0;
         if (!item.name.isEmpty())
             scored.append({item, obj.value("Popularity").toDouble()});
@@ -148,6 +366,141 @@ QHash<QString, QString> parseAurInfoVersions(const QByteArray &json, QString *er
     return versions;
 }
 
+QVector<SearchResult> parseFlathubSearchJson(const QByteArray &json, const QString &arch, QString *error) {
+    QVector<SearchResult> results;
+    QJsonParseError parseError;
+    const QJsonDocument doc = QJsonDocument::fromJson(json, &parseError);
+    if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
+        if (error)
+            *error = "Invalid Flathub response";
+        return results;
+    }
+
+    const QString targetArch = arch.isEmpty() ? hostArch() : arch;
+    const QJsonArray hits = doc.object().value("hits").toArray();
+    const int limit = std::min<int>(hits.size(), 15);
+
+    for (int i = 0; i < limit; ++i) {
+        const QJsonObject hit = hits[i].toObject();
+        const QJsonArray arches = hit.value("arches").toArray();
+        if (!arches.isEmpty()) {
+            bool matchesArch = false;
+            for (const auto &a : arches) {
+                if (a.toString() == targetArch) {
+                    matchesArch = true;
+                    break;
+                }
+            }
+            if (!matchesArch)
+                continue;
+        }
+        const QString appId = hit.value("app_id").toString();
+        if (appId.isEmpty())
+            continue;
+
+        SearchResult item;
+        item.source = "flatpak";
+        item.kind = "flatpak";
+        item.repository = "flathub";
+        item.packageId = appId;
+        item.name = appId;
+        item.displayName = hit.value("name").toString(appId);
+        item.id = "flatpak:" + appId;
+        item.description = hit.value("summary").toString();
+        item.url = "https://flathub.org/apps/" + appId;
+        item.arch = targetArch;
+        item.votesOrStars = hit.value("installs_last_month").toInt();
+        results.append(item);
+    }
+    return results;
+}
+
+QVector<SearchResult> parseFlatpakSearchOutput(const QString &output) {
+    QVector<SearchResult> results;
+    for (const QString &line : output.split('\n', Qt::SkipEmptyParts)) {
+        const QStringList parts = line.split('\t');
+        if (parts.size() < 3)
+            continue;
+        const QString name = parts[0].trimmed();
+        const QString desc = parts[1].trimmed();
+        const QString appId = parts[2].trimmed();
+        const QString ver = parts.size() > 3 ? parts[3].trimmed() : QString();
+        const QString remote = parts.size() > 4 ? parts[4].trimmed() : QStringLiteral("flathub");
+        if (appId.isEmpty() || appId.compare("Application ID", Qt::CaseInsensitive) == 0)
+            continue;
+
+        SearchResult item;
+        item.source = "flatpak";
+        item.kind = "flatpak";
+        item.repository = remote.isEmpty() ? QStringLiteral("flathub") : remote;
+        item.packageId = appId;
+        item.name = appId;
+        item.displayName = name.isEmpty() ? appId : name;
+        item.id = "flatpak:" + appId;
+        item.version = ver;
+        item.description = desc;
+        item.url = "https://flathub.org/apps/" + appId;
+        item.arch = hostArch();
+        results.append(item);
+        if (results.size() >= 15)
+            break;
+    }
+    return results;
+}
+
+QVector<FlatpakInstalledEntry> parseFlatpakListOutput(const QString &output) {
+    QVector<FlatpakInstalledEntry> list;
+    for (const QString &line : output.split('\n', Qt::SkipEmptyParts)) {
+        const QStringList parts = line.split('\t');
+        if (parts.isEmpty())
+            continue;
+        const QString appId = parts[0].trimmed();
+        if (appId.isEmpty() || appId.compare("Application ID", Qt::CaseInsensitive) == 0)
+            continue;
+        FlatpakInstalledEntry e;
+        e.appId = appId;
+        e.name = parts.size() > 1 ? parts[1].trimmed() : appId;
+        e.version = parts.size() > 2 ? parts[2].trimmed() : QString();
+        e.origin = parts.size() > 3 ? parts[3].trimmed() : QStringLiteral("flathub");
+        e.systemScope = parts.size() > 4 && parts[4].trimmed().contains("system", Qt::CaseInsensitive);
+        list.append(e);
+    }
+    return list;
+}
+
+QHash<QString, QString> parseFlatpakUpdatesOutput(const QString &output) {
+    QHash<QString, QString> updates;
+    for (const QString &line : output.split('\n', Qt::SkipEmptyParts)) {
+        const QStringList parts = line.split('\t');
+        if (parts.isEmpty())
+            continue;
+        const QString appId = parts[0].trimmed();
+        if (appId.isEmpty())
+            continue;
+        const QString ver = (parts.size() > 1 && !parts[1].trimmed().isEmpty())
+                                ? parts[1].trimmed()
+                                : QStringLiteral("newer");
+        updates.insert(appId, ver);
+    }
+    return updates;
+}
+
+QString parseFlatpakRefAppId(const QString &content) {
+    bool inSection = false;
+    for (const QString &rawLine : content.split('\n')) {
+        const QString line = rawLine.trimmed();
+        if (line.isEmpty() || line.startsWith('#'))
+            continue;
+        if (line.startsWith('[')) {
+            inSection = (line == QLatin1String("[Flatpak Ref]"));
+            continue;
+        }
+        if (inSection && line.startsWith("Name="))
+            return line.mid(5).trimmed();
+    }
+    return {};
+}
+
 QVector<SearchResult> parseGithubSearchJson(const QByteArray &json, QString *error) {
     QVector<SearchResult> results;
     QJsonParseError parseError;
@@ -173,20 +526,23 @@ QVector<SearchResult> parseGithubSearchJson(const QByteArray &json, QString *err
             continue;
         SearchResult item;
         item.source = "github";
+        item.kind = "appimage";
         item.repository = fullName;
         item.name = obj.value("name").toString();
         item.displayName = item.name;
+        item.packageId = fullName;
         item.id = "github:" + fullName.toLower();
         item.description = obj.value("description").toString();
         item.url = obj.value("html_url").toString();
         item.votesOrStars = obj.value("stargazers_count").toInt();
         item.maintainer = obj.value("owner").toObject().value("login").toString();
+        item.arch = hostArch();
         results.append(item);
     }
     return results;
 }
 
-GithubReleaseInfo parseGithubReleaseJson(const QByteArray &json, const QString &arch) {
+GithubReleaseInfo parseGithubReleaseJson(const QByteArray &json, const QString &arch, const QString &preferKind) {
     GithubReleaseInfo info;
     QJsonParseError parseError;
     const QJsonDocument doc = QJsonDocument::fromJson(json, &parseError);
@@ -205,58 +561,411 @@ GithubReleaseInfo parseGithubReleaseJson(const QByteArray &json, const QString &
     info.releaseName = root.value("name").toString(info.tagName);
     info.htmlUrl = root.value("html_url").toString();
 
-    const QString hostArch = arch.isEmpty() ? QSysInfo::currentCpuArchitecture().toLower() : arch.toLower();
-    const bool isArm64 = hostArch.contains("arm64") || hostArch.contains("aarch64");
-
+    const QString targetArch = arch.isEmpty() ? hostArch() : arch.toLower();
     int bestScore = -1000;
     const QJsonArray assets = root.value("assets").toArray();
     for (const auto &val : assets) {
         const QJsonObject asset = val.toObject();
         const QString name = asset.value("name").toString();
-        const QString lower = name.toLower();
         const QString url = asset.value("browser_download_url").toString();
         if (name.isEmpty() || url.isEmpty())
             continue;
-
-        // Only installable Linux AppImage binaries are auto-installed cleanly
-        // into user space; skip checksums, signatures, and delta files.
-        if (!lower.endsWith(".appimage"))
-            continue;
-        if (lower.endsWith(".zsync") || lower.endsWith(".sha256") || lower.endsWith(".asc") || lower.endsWith(".sig"))
+        if (!isLinuxAssetName(name, targetArch))
             continue;
 
-        int score = 10;
-        const bool mentionsX64 = lower.contains("x86_64") || lower.contains("amd64") || lower.contains("x64");
-        const bool mentionsArm64 = lower.contains("arm64") || lower.contains("aarch64");
-        const bool mentions32 = lower.contains("i386") || lower.contains("i686") || lower.contains("armv7") || lower.contains("armhf");
+        const QString kind = classifyFilename(name);
+        if (kind.isEmpty() || kind == "script")
+            continue;
 
-        if (mentions32)
-            score -= 50;
-        if (isArm64) {
-            if (mentionsArm64) score += 30;
-            else if (mentionsX64) score -= 100;
-        } else {
-            if (mentionsX64) score += 30;
-            else if (mentionsArm64) score -= 100;
-        }
-        if (lower.contains("linux"))
-            score += 5;
-
+        const int score = assetRank(kind, name, targetArch, preferKind);
         if (score > bestScore) {
             bestScore = score;
             info.assetName = name;
+            info.assetKind = kind;
             info.downloadUrl = url;
             info.assetSize = asset.value("size").toVariant().toLongLong();
         }
     }
 
     if (bestScore < 0 || info.downloadUrl.isEmpty()) {
-        info.error = "No compatible Linux AppImage asset found in the latest release";
+        info.error = "No compatible Linux release asset (.AppImage, .pkg.tar.*, .deb, or archive) found in the latest release";
         return info;
     }
 
     info.valid = true;
     return info;
+}
+
+QVector<SearchResult> parseGithubReleaseAssets(const QByteArray &json,
+                                               const QString &fullName,
+                                               const QString &repoName,
+                                               const QString &repoDescription,
+                                               int stars,
+                                               const QString &arch) {
+    QVector<SearchResult> results;
+    const QJsonDocument doc = QJsonDocument::fromJson(json);
+    if (!doc.isObject())
+        return results;
+    const QJsonObject rel = doc.object();
+    if (rel.contains("message") && !rel.contains("tag_name"))
+        return results;
+
+    const QString targetArch = arch.isEmpty() ? hostArch() : arch;
+    const QString tag = rel.value("tag_name").toString();
+    const QString htmlUrl = rel.value("html_url").toString();
+    const QJsonArray assets = rel.value("assets").toArray();
+
+    struct Ranked {
+        int rank = 0;
+        SearchResult item;
+    };
+    QVector<Ranked> matched;
+
+    for (const auto &val : assets) {
+        const QJsonObject asset = val.toObject();
+        const QString aname = asset.value("name").toString();
+        const QString dlUrl = asset.value("browser_download_url").toString();
+        if (aname.isEmpty() || dlUrl.isEmpty() || !isLinuxAssetName(aname, targetArch))
+            continue;
+        const QString kind = classifyFilename(aname);
+        if (kind.isEmpty())
+            continue;
+
+        SearchResult item;
+        item.source = "github";
+        item.kind = kind;
+        item.repository = fullName;
+        item.name = repoName.isEmpty() ? fullName : repoName;
+        item.displayName = item.name + " — " + aname;
+        item.packageId = fullName;
+        item.id = "github:" + fullName.toLower();
+        item.version = tag;
+        item.description = repoDescription.isEmpty() ? ("GitHub release from " + fullName) : repoDescription;
+        item.url = htmlUrl.isEmpty() ? ("https://github.com/" + fullName) : htmlUrl;
+        item.downloadUrl = dlUrl;
+        item.assetName = aname;
+        item.sizeBytes = asset.value("size").toVariant().toLongLong();
+        item.votesOrStars = stars;
+        item.arch = targetArch;
+        matched.append({assetRank(kind, aname, targetArch), item});
+    }
+
+    std::sort(matched.begin(), matched.end(), [](const Ranked &a, const Ranked &b) {
+        return a.rank > b.rank;
+    });
+
+    const int limit = std::min<int>(matched.size(), 3);
+    for (int i = 0; i < limit; ++i)
+        results.append(matched[i].item);
+    return results;
+}
+
+QVector<SearchResult> parseDuckDuckGoHtml(const QString &html, const QString &arch, int limit) {
+    QVector<SearchResult> results;
+    const QString targetArch = arch.isEmpty() ? hostArch() : arch;
+
+    // Match result links (<a ... class="result__a" ... href="...">title</a>) and nearby snippet.
+    static const QRegularExpression linkRe(
+        R"re(<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>(.*?)</a>)re",
+        QRegularExpression::DotMatchesEverythingOption | QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression snippetRe(
+        R"re(class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</(?:a|div|span)>)re",
+        QRegularExpression::DotMatchesEverythingOption | QRegularExpression::CaseInsensitiveOption);
+
+    QSet<QString> seenUrls;
+    auto it = linkRe.globalMatch(html);
+    while (it.hasNext() && results.size() < limit) {
+        const auto m = it.next();
+        QString href = decodeHtmlEntities(m.captured(1).trimmed());
+        if (href.contains("uddg=")) {
+            const QUrl u(href.startsWith("//") ? ("https:" + href) : href);
+            const QUrlQuery q(u);
+            if (q.hasQueryItem("uddg"))
+                href = QUrl::fromPercentEncoding(q.queryItemValue("uddg").toUtf8());
+        }
+        if ((!href.startsWith("http://") && !href.startsWith("https://")) || seenUrls.contains(href))
+            continue;
+        seenUrls.insert(href);
+
+        const QString title = stripHtmlTags(m.captured(2));
+        // Look ahead up to 1500 chars for the corresponding snippet.
+        const QString tail = html.mid(m.capturedEnd(), 1500);
+        QString snippet;
+        if (auto sm = snippetRe.match(tail); sm.hasMatch())
+            snippet = stripHtmlTags(sm.captured(1));
+
+        const QString pathName = QFileInfo(QUrl(href).path()).fileName();
+        const QString directKind = pathName.isEmpty() ? QString() : classifyFilename(pathName);
+
+        SearchResult item;
+        item.source = "web";
+        item.repository = QUrl(href).host();
+        item.url = href;
+        item.arch = targetArch;
+        item.description = snippet.isEmpty() ? href : snippet;
+
+        if (!directKind.isEmpty() && isLinuxAssetName(pathName, targetArch)) {
+            item.kind = directKind;
+            item.name = sanitizeSlug(pathName);
+            item.displayName = title.isEmpty() ? pathName : (title + " (" + pathName + ")");
+            item.assetName = pathName;
+            item.downloadUrl = href;
+            item.version = extractVersionFromText(pathName);
+            item.id = "web:" + href;
+        } else {
+            item.kind = "webpage";
+            item.name = title.isEmpty() ? item.repository : title;
+            item.displayName = item.name;
+            item.id = "web:" + href;
+        }
+        results.append(item);
+    }
+
+    return results;
+}
+
+QVector<SearchResult> parseWebpageLinuxDownloads(const QString &html, const QString &baseUrl, const QString &arch, int limit) {
+    QVector<SearchResult> results;
+    const QString targetArch = arch.isEmpty() ? hostArch() : arch;
+    const QUrl base(baseUrl);
+    const QString host = base.host();
+
+    static const QRegularExpression anchorRe(
+        R"re(<a\b[^>]*\bhref\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))[^>]*>(.*?)</a>)re",
+        QRegularExpression::DotMatchesEverythingOption | QRegularExpression::CaseInsensitiveOption);
+
+    struct Ranked {
+        int rank = 0;
+        SearchResult item;
+    };
+    QVector<Ranked> found;
+    QSet<QString> seen;
+
+    auto it = anchorRe.globalMatch(html);
+    while (it.hasNext()) {
+        const auto m = it.next();
+        QString rawHref = m.captured(1);
+        if (rawHref.isEmpty()) rawHref = m.captured(2);
+        if (rawHref.isEmpty()) rawHref = m.captured(3);
+        rawHref = decodeHtmlEntities(rawHref.trimmed());
+        if (rawHref.isEmpty() || rawHref.startsWith('#') || rawHref.startsWith("javascript:", Qt::CaseInsensitive))
+            continue;
+
+        const QUrl resolved = base.resolved(QUrl(rawHref));
+        const QString fullUrl = resolved.toString();
+        if ((!fullUrl.startsWith("http://") && !fullUrl.startsWith("https://")) || seen.contains(fullUrl))
+            continue;
+
+        const QString filename = QUrl::fromPercentEncoding(QFileInfo(resolved.path()).fileName().toUtf8());
+        if (filename.isEmpty())
+            continue;
+        const QString kind = classifyFilename(filename);
+        if (kind.isEmpty())
+            continue;
+
+        const QString linkText = stripHtmlTags(m.captured(4));
+        if (!isLinuxAssetName(filename, targetArch)) {
+            const QString combined = (filename + " " + linkText).toLower();
+            const bool hasHint = combined.contains("linux") || combined.contains("arch") ||
+                                 combined.contains("ubuntu") || combined.contains("debian") ||
+                                 combined.contains("deb") || combined.contains("appimage");
+            const bool hasBad = combined.contains("windows") || combined.contains("macos") ||
+                                combined.contains("darwin") || combined.contains(".exe") ||
+                                combined.contains(".dmg") || combined.contains(".msi");
+            if (!hasHint || hasBad)
+                continue;
+        }
+
+        seen.insert(fullUrl);
+        SearchResult item;
+        item.source = "web";
+        item.kind = kind;
+        item.repository = host;
+        item.name = sanitizeSlug(filename);
+        item.displayName = filename;
+        item.assetName = filename;
+        item.version = extractVersionFromText(filename);
+        item.description = QString("Direct link found on %1").arg(host) +
+                           (linkText.isEmpty() ? QString() : QString(" (%1)").arg(linkText));
+        item.downloadUrl = fullUrl;
+        item.url = baseUrl;
+        item.arch = targetArch;
+        item.id = "web:" + fullUrl;
+        found.append({assetRank(kind, filename, targetArch), item});
+    }
+
+    std::sort(found.begin(), found.end(), [](const Ranked &a, const Ranked &b) {
+        return a.rank > b.rank;
+    });
+
+    const int n = std::min<int>(found.size(), limit);
+    for (int i = 0; i < n; ++i)
+        results.append(found[i].item);
+    return results;
+}
+
+ElectronManifestInfo parseElectronUpdateManifest(const QString &text,
+                                                 const QString &baseUrl,
+                                                 const QString &arch,
+                                                 const QString &preferKind) {
+    ElectronManifestInfo info;
+    const QString stripped = text.trimmed();
+    if (stripped.isEmpty())
+        return info;
+
+    const QString targetArch = arch.isEmpty() ? hostArch() : arch;
+    const QString normArch = (targetArch.contains("arm64") || targetArch.contains("aarch64"))
+                                 ? QStringLiteral("aarch64")
+                                 : QStringLiteral("x86_64");
+    const QStringList badArch = wrongArchTokens(normArch);
+
+    QString version;
+    QStringList rawUrls;
+
+    if (stripped.startsWith('{')) {
+        const QJsonDocument doc = QJsonDocument::fromJson(stripped.toUtf8());
+        if (!doc.isObject())
+            return info;
+        const QJsonObject data = doc.object();
+        version = data.value("version").toString(
+            data.value("tag_name").toString(data.value("name").toString())).trimmed();
+        for (const char *key : {"url", "download_url", "path"}) {
+            const QString v = data.value(QLatin1String(key)).toString().trimmed();
+            if (!v.isEmpty())
+                rawUrls.append(v);
+        }
+        const QJsonArray files = data.value("files").toArray();
+        for (const auto &val : files) {
+            if (val.isObject()) {
+                const QJsonObject fObj = val.toObject();
+                const QString u = fObj.value("url").toString(fObj.value("path").toString()).trimmed();
+                if (!u.isEmpty())
+                    rawUrls.append(u);
+            } else if (val.isString() && !val.toString().trimmed().isEmpty()) {
+                rawUrls.append(val.toString().trimmed());
+            }
+        }
+    } else {
+        static const QRegularExpression verRe(R"(^version\s*:\s*['"]?([^'"#]+?)['"]?\s*$)", QRegularExpression::CaseInsensitiveOption);
+        static const QRegularExpression urlRe(R"(^(?:-\s*)?(?:url|path)\s*:\s*['"]?([^'"#]+?)['"]?\s*$)", QRegularExpression::CaseInsensitiveOption);
+        for (const QString &rawLine : stripped.split('\n')) {
+            const QString line = rawLine.trimmed();
+            if (line.isEmpty() || line.startsWith('#'))
+                continue;
+            if (version.isEmpty()) {
+                if (auto m = verRe.match(line); m.hasMatch()) {
+                    version = m.captured(1).trimmed();
+                    continue;
+                }
+            }
+            if (auto m = urlRe.match(line); m.hasMatch()) {
+                const QString u = m.captured(1).trimmed();
+                if (!u.isEmpty())
+                    rawUrls.append(u);
+            }
+        }
+    }
+
+    if (version.isEmpty())
+        return info;
+
+    const QUrl base(baseUrl);
+    QVector<QPair<int, QString>> candidates;
+    QSet<QString> seen;
+
+    for (const QString &relU : rawUrls) {
+        const QString fullU = base.resolved(QUrl(relU)).toString();
+        if (seen.contains(fullU) || (!fullU.startsWith("http://") && !fullU.startsWith("https://")))
+            continue;
+        seen.insert(fullU);
+
+        const QString fname = QUrl::fromPercentEncoding(QFileInfo(QUrl(fullU).path()).fileName().toUtf8());
+        const QString low = fname.toLower();
+        bool wrong = false;
+        for (const QString &tok : badArch) {
+            if (low.contains(tok)) {
+                wrong = true;
+                break;
+            }
+        }
+        if (wrong)
+            continue;
+        if (low.endsWith(".exe") || low.endsWith(".msi") || low.endsWith(".dmg") ||
+            low.endsWith(".pkg") || low.endsWith(".blockmap") || low.endsWith(".sha256") || low.endsWith(".sha512"))
+            continue;
+
+        const QString kind = fname.isEmpty() ? QString() : classifyFilename(fname);
+        if (!kind.isEmpty())
+            candidates.append({assetRank(kind, fname, normArch, preferKind), fullU});
+        else if (candidates.isEmpty())
+            candidates.append({1, fullU});
+    }
+
+    std::sort(candidates.begin(), candidates.end(), [](const auto &a, const auto &b) {
+        return a.first > b.first;
+    });
+
+    if (version.startsWith('v') || version.startsWith('V')) {
+        if (version.size() > 1 && version[1].isDigit())
+            version = version.mid(1);
+    }
+
+    info.valid = true;
+    info.version = version;
+    if (!candidates.isEmpty())
+        info.downloadUrl = candidates.first().second;
+    return info;
+}
+
+ManualOnlineSource parseManualOnlineSource(const QString &rawInput) {
+    ManualOnlineSource out;
+    const QString raw = rawInput.trimmed();
+    if (raw.isEmpty()) {
+        out.valid = true;
+        out.cleared = true;
+        return out;
+    }
+
+    if (raw.startsWith("aur:", Qt::CaseInsensitive)) {
+        QString pkg = raw.mid(4).trimmed();
+        while (pkg.startsWith('/')) pkg.remove(0, 1);
+        while (pkg.endsWith('/')) pkg.chop(1);
+        if (!pkg.isEmpty()) {
+            out.valid = true;
+            out.aurPkgbase = pkg;
+            out.sourceLabel = QString("AUR (%1)").arg(pkg);
+            return out;
+        }
+    }
+
+    static const QRegularExpression aurUrlRe(
+        R"(^https?://aur\.archlinux\.org/packages/([A-Za-z0-9@._+-]+)/?$)",
+        QRegularExpression::CaseInsensitiveOption);
+    if (auto m = aurUrlRe.match(raw); m.hasMatch()) {
+        out.valid = true;
+        out.aurPkgbase = m.captured(1);
+        out.sourceLabel = QString("AUR (%1)").arg(out.aurPkgbase);
+        return out;
+    }
+
+    const QString gh = parseGithubRepoReference(raw);
+    if (!gh.isEmpty()) {
+        out.valid = true;
+        out.githubRepo = gh;
+        out.sourceLabel = QString("GitHub (%1)").arg(gh);
+        return out;
+    }
+
+    if (raw.startsWith("http://") || raw.startsWith("https://")) {
+        const QString host = QUrl(raw).host();
+        out.valid = true;
+        out.updateFeedUrl = raw;
+        out.sourceLabel = QString("Online URL (%1)").arg(host.isEmpty() ? raw : host);
+        return out;
+    }
+
+    out.error = QStringLiteral("Enter a valid https:// URL, GitHub 'owner/repo', 'aur:package-name', or leave blank for auto-detection.");
+    return out;
 }
 
 QHash<QString, QString> parseCheckupdatesOutput(const QString &output) {
@@ -378,11 +1087,17 @@ int compareVersions(const QString &a, const QString &b) {
 }
 
 QString parseGithubRepoReference(const QString &input) {
-    const QString trimmed = input.trimmed();
-    static const QRegularExpression urlRe(R"(^https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?(?:/.*)?$)");
+    QString trimmed = input.trimmed();
+    if (trimmed.startsWith("git+"))
+        trimmed = trimmed.mid(4);
+    static const QRegularExpression urlRe(R"(^https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?(?:/.*|#.*|\?.*)?$)");
     auto match = urlRe.match(trimmed);
-    if (match.hasMatch())
-        return match.captured(1) + "/" + match.captured(2);
+    if (match.hasMatch()) {
+        const QString owner = match.captured(1);
+        static const QSet<QString> kReserved = {"features", "topics", "orgs", "sponsors", "settings", "explore"};
+        if (!kReserved.contains(owner.toLower()))
+            return owner + "/" + match.captured(2);
+    }
 
     static const QRegularExpression slugRe(R"(^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$)");
     match = slugRe.match(trimmed);
@@ -409,26 +1124,478 @@ QString sanitizeSlug(const QString &input) {
     return out.isEmpty() ? QString("app") : out;
 }
 
-QString desktopFileContents(const QString &slug, const QString &displayName,
-                            const QString &description, const QString &execPath) {
+QString desktopFileContents(const QString &slug,
+                            const QString &displayName,
+                            const QString &description,
+                            const QString &execPath,
+                            const QString &iconName,
+                            const QString &category,
+                            const QString &mimeType,
+                            const QString &extraExecFlags) {
     auto clean = [](QString s) {
         return s.replace('\n', ' ').replace('\r', ' ').trimmed();
     };
     const QString name = clean(displayName.isEmpty() ? slug : displayName);
-    const QString comment = clean(description.isEmpty() ? ("Installed by Parcel") : description);
-    return QString(
-               "[Desktop Entry]\n"
-               "Type=Application\n"
-               "Name=%1\n"
-               "Comment=%2\n"
-               "Exec=\"%3\" %%U\n"
-               "TryExec=%3\n"
-               "Icon=parcel\n"
-               "Terminal=false\n"
-               "Categories=Utility;\n"
-               "StartupWMClass=%4\n"
-               "X-Parcel-Managed=true\n")
-        .arg(name, comment, execPath, slug);
+    const QString comment = clean(description.isEmpty() ? QStringLiteral("Installed by Parcel") : description);
+    const QString icon = iconName.isEmpty() ? QStringLiteral("parcel") : iconName;
+    const QString cat = category.isEmpty() ? QStringLiteral("Utility") : category;
+    QString out = QString(
+                      "[Desktop Entry]\n"
+                      "Type=Application\n"
+                      "Name=%1\n"
+                      "Comment=%2\n"
+                      "Exec=\"%3\"%4 %%U\n"
+                      "TryExec=%3\n"
+                      "Icon=%5\n"
+                      "Terminal=false\n"
+                      "StartupNotify=true\n"
+                      "Categories=%6;\n"
+                      "StartupWMClass=%7\n"
+                      "X-Parcel-Managed=true\n")
+                      .arg(name, comment, execPath, extraExecFlags, icon, cat, slug);
+    if (!mimeType.isEmpty())
+        out += "MimeType=" + mimeType + "\n";
+    return out;
+}
+
+QString formatByteSize(qint64 bytes) {
+    if (bytes < 0)
+        return {};
+    constexpr double kKiB = 1024.0;
+    constexpr double kMiB = 1024.0 * 1024.0;
+    constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
+    if (bytes >= kGiB)
+        return QString::number(bytes / kGiB, 'f', 2) + " GB";
+    if (bytes >= kMiB)
+        return QString::number(bytes / kMiB, 'f', 1) + " MB";
+    if (bytes >= kKiB)
+        return QString::number(bytes / kKiB, 'f', 0) + " KB";
+    return QString::number(bytes) + " B";
+}
+
+OperationProgressUpdate parseOperationProgress(const QString &rawLine, bool isAur, double currentProgress) {
+    static const QRegularExpression ansiRe(R"(\x1B\[[0-9;?]*[ -/]*[@-~])");
+    QString line = rawLine;
+    line.remove(ansiRe);
+    line = line.trimmed();
+    if (line.isEmpty())
+        return {};
+
+    auto make = [](double progress, const QString &detail) {
+        OperationProgressUpdate u;
+        u.matched = true;
+        u.progress = progress;
+        u.detail = detail;
+        return u;
+    };
+
+    static const QRegularExpression stepCountRe(R"(^\(\s*(\d+)\s*/\s*(\d+)\s*\)\s+(.+)$)");
+    static const QRegularExpression totalDownloadRe(R"(^Total\s*\(\s*(\d+)\s*/\s*(\d+)\s*\).*?(\d+)%)");
+    static const QRegularExpression trailingPctRe(R"(\s(\d{1,3})%$)");
+    static const QRegularExpression ninjaStepRe(R"(^\[\s*(\d+)\s*/\s*(\d+)\s*\]\s+(.+)$)");
+    static const QRegularExpression cargoCompileRe(R"(^(Compiling|Downloading|Downloaded|Linking|Finished)\s+(.+)$)");
+
+    if (isAur) {
+        if (line.startsWith(":: Checking for conflicts") || line.startsWith(":: Checking for inner conflicts"))
+            return make(0.05, "Checking for conflicts…");
+        if (line.contains("PKGBUILD up to date") || line.contains("Downloaded PKGBUILD") || line.contains("Downloading PKGBUILD"))
+            return make(0.10, "Fetching PKGBUILD…");
+        if (line.startsWith("==> Making package:"))
+            return make(0.22, "Making package…");
+        if (line.startsWith("==> Checking runtime dependencies"))
+            return make(0.25, "Checking runtime dependencies…");
+        if (line.startsWith("==> Checking buildtime dependencies"))
+            return make(0.28, "Checking build dependencies…");
+        if (line.startsWith("==> Retrieving sources"))
+            return make(0.32, "Downloading sources…");
+        if (line.startsWith("==> Validating source files"))
+            return make(0.38, "Validating source files…");
+        if (line.startsWith("==> Extracting sources"))
+            return make(0.42, "Extracting sources…");
+        if (line.startsWith("==> Starting prepare()"))
+            return make(0.46, "Preparing sources…");
+        if (line.startsWith("==> Starting build()"))
+            return make(0.50, "Building from source…");
+        if (line.startsWith("==> Entering fakeroot environment"))
+            return make(0.78, "Packaging…");
+        if (line.startsWith("==> Starting package()"))
+            return make(0.80, "Packaging…");
+        if (line.startsWith("==> Tidying install"))
+            return make(0.83, "Tidying install…");
+        if (line.startsWith("==> Creating package"))
+            return make(0.86, "Creating package archive…");
+        if (line.startsWith("==> Finished making:"))
+            return make(0.90, "Installing built package…");
+
+        if (auto m = ninjaStepRe.match(line); m.hasMatch()) {
+            const int cur = m.captured(1).toInt();
+            const int tot = m.captured(2).toInt();
+            if (tot > 0 && cur >= 0 && cur <= tot) {
+                const double frac = static_cast<double>(cur) / static_cast<double>(tot);
+                return make(0.50 + 0.27 * frac, QString("[%1/%2] %3").arg(cur).arg(tot).arg(m.captured(3)));
+            }
+        }
+
+        if (auto m = cargoCompileRe.match(line); m.hasMatch()) {
+            const QString verb = m.captured(1);
+            QString target = m.captured(2).trimmed();
+            const int parenIdx = target.indexOf(" (");
+            if (parenIdx > 0)
+                target = target.left(parenIdx);
+            const double next = (verb == "Finished")
+                                    ? 0.77
+                                    : (currentProgress < 0.50 ? 0.52 : std::min(0.76, currentProgress + 0.002));
+            return make(next, verb + " " + target);
+        }
+
+        const bool finalInstall = currentProgress >= 0.88;
+        if (line.startsWith("resolving dependencies"))
+            return make(finalInstall ? 0.91 : 0.12, "Resolving dependencies…");
+        if (line.startsWith(":: Retrieving packages"))
+            return make(finalInstall ? 0.92 : 0.14, finalInstall ? "Retrieving packages…" : "Downloading dependencies…");
+        if (line.startsWith("loading package files"))
+            return make(finalInstall ? 0.92 : 0.16, "Loading package files…");
+        if (line.startsWith("checking for file conflicts"))
+            return make(finalInstall ? 0.93 : 0.17, "Checking for file conflicts…");
+        if (line.startsWith(":: Processing package changes"))
+            return make(finalInstall ? 0.94 : 0.18, finalInstall ? "Installing package…" : "Installing dependencies…");
+        if (line.startsWith(":: Running post-transaction hooks"))
+            return make(finalInstall ? 0.97 : 0.20, "Running post-transaction hooks…");
+        if (auto m = stepCountRe.match(line); m.hasMatch()) {
+            const int cur = m.captured(1).toInt();
+            const int tot = m.captured(2).toInt();
+            if (tot > 0 && cur >= 0 && cur <= tot) {
+                const double frac = static_cast<double>(cur) / static_cast<double>(tot);
+                const QString rest = m.captured(3).trimmed();
+                if (finalInstall) {
+                    const double base = currentProgress >= 0.97 ? 0.97 : 0.94;
+                    const double span = currentProgress >= 0.97 ? 0.02 : 0.03;
+                    return make(base + span * frac, QString("(%1/%2) %3").arg(cur).arg(tot).arg(rest));
+                }
+                return make(0.18 + 0.03 * frac, QString("(%1/%2) %3").arg(cur).arg(tot).arg(rest));
+            }
+        }
+        return {};
+    }
+
+    // Repo pacman / flatpak install / update / uninstall
+    if (line.startsWith(":: Synchronizing package databases"))
+        return make(0.05, "Synchronizing package databases…");
+    if (line.startsWith("resolving dependencies"))
+        return make(0.10, "Resolving dependencies…");
+    if (line.startsWith("looking for conflicting packages"))
+        return make(0.15, "Checking for conflicts…");
+    if (line.startsWith(":: Retrieving packages"))
+        return make(0.20, "Downloading packages…");
+    if (auto m = totalDownloadRe.match(line); m.hasMatch()) {
+        const int pct = std::clamp(m.captured(3).toInt(), 0, 100);
+        return make(0.20 + 0.35 * (pct / 100.0),
+                    QString("Downloading packages (%1/%2)…").arg(m.captured(1), m.captured(2)));
+    }
+    if (currentProgress >= 0.19 && currentProgress < 0.56) {
+        if (auto m = trailingPctRe.match(line); m.hasMatch()) {
+            const int pct = std::clamp(m.captured(1).toInt(), 0, 100);
+            const QString pkg = line.section(' ', 0, 0);
+            if (!pkg.isEmpty())
+                return make(0.20 + 0.35 * (pct / 100.0), QString("Downloading %1 (%2%)").arg(pkg).arg(pct));
+        }
+    }
+    if (line.startsWith("checking keys in keyring"))
+        return make(0.58, "Checking keyring…");
+    if (line.startsWith("checking package integrity"))
+        return make(0.62, "Verifying package integrity…");
+    if (line.startsWith("loading package files"))
+        return make(0.68, "Loading package files…");
+    if (line.startsWith("checking for file conflicts"))
+        return make(0.73, "Checking for file conflicts…");
+    if (line.startsWith("checking available disk space"))
+        return make(0.77, "Checking disk space…");
+    if (line.startsWith(":: Processing package changes"))
+        return make(0.80, "Applying package changes…");
+    if (line.startsWith(":: Running post-transaction hooks"))
+        return make(0.95, "Running post-transaction hooks…");
+    if (auto m = stepCountRe.match(line); m.hasMatch()) {
+        const int cur = m.captured(1).toInt();
+        const int tot = m.captured(2).toInt();
+        if (tot > 0 && cur >= 0 && cur <= tot) {
+            const double frac = static_cast<double>(cur) / static_cast<double>(tot);
+            const QString rest = m.captured(3).trimmed();
+            if (currentProgress >= 0.94)
+                return make(0.95 + 0.04 * frac, QString("(%1/%2) %3").arg(cur).arg(tot).arg(rest));
+            return make(0.80 + 0.14 * frac, QString("(%1/%2) %3").arg(cur).arg(tot).arg(rest));
+        }
+    }
+
+    return {};
+}
+
+LocalPackageInfo parseLocalPackageFile(const QString &filePath) {
+    LocalPackageInfo info;
+    const QFileInfo fi(filePath);
+    const QString fileName = fi.fileName();
+    if (fileName.isEmpty())
+        return info;
+
+    const QString kind = classifyFilename(fileName);
+    if (kind.isEmpty())
+        return info;
+
+    info.filePath = fi.absoluteFilePath();
+    info.fileName = fileName;
+
+    static const QRegularExpression trailingTagRe(
+        R"((?:[-_ ]+(?:linux|x86_64|x86-64|amd64|x64|arm64|aarch64|i386|i686|gnu|musl|ubuntu|debian|fedora|arch|appimage))+$)",
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression versionRe(
+        R"((?:[-_ ]+)(v?\d+(?:\.\d+)+(?:[-+.][A-Za-z0-9.]+)?)(?:[-_ ].*)?$)");
+    static const QRegularExpression buildSuffixRe(R"([-_]build[-_].*$)", QRegularExpression::CaseInsensitiveOption);
+
+    auto parseStemNameAndVersion = [&](const QString &stem, QString &displayOut, QString &slugOut, QString &verOut) {
+        QString cleaned = stem;
+        cleaned.remove(trailingTagRe);
+        QString namePart = cleaned;
+        if (auto m = versionRe.match(cleaned); m.hasMatch()) {
+            const QString before = cleaned.left(m.capturedStart()).trimmed();
+            if (!before.isEmpty()) {
+                namePart = before;
+                QString ver = m.captured(1);
+                ver.remove(trailingTagRe);
+                ver.remove(buildSuffixRe);
+                verOut = ver;
+            }
+        }
+        namePart.remove(trailingTagRe);
+        while (namePart.endsWith('-') || namePart.endsWith('_') || namePart.endsWith(' '))
+            namePart.chop(1);
+        if (namePart.isEmpty())
+            namePart = stem;
+        displayOut = namePart;
+        if (!displayOut.contains(' ') && displayOut.contains('_'))
+            displayOut.replace('_', ' ');
+        slugOut = sanitizeSlug(namePart);
+    };
+
+    if (kind == "appimage") {
+        const QString stem = fileName.left(fileName.size() - 9);
+        if (stem.isEmpty())
+            return info;
+        parseStemNameAndVersion(stem, info.displayName, info.name, info.version);
+        info.valid = true;
+        info.kind = "appimage";
+        info.id = "local:" + info.name;
+        return info;
+    }
+
+    if (kind == "pkg") {
+        static const QRegularExpression archPkgRe(
+            R"(^(.+)-([^-]+-[^-]+)-([^-]+)\.pkg\.tar(?:\.(?:zst|xz|gz|bz2|lz4|lzo|lz|Z))?$)",
+            QRegularExpression::CaseInsensitiveOption);
+        if (auto m = archPkgRe.match(fileName); m.hasMatch()) {
+            const QString pkgName = m.captured(1);
+            info.valid = true;
+            info.kind = "pkg";
+            info.name = pkgName;
+            info.displayName = pkgName;
+            info.version = m.captured(2);
+            info.id = "repo:" + pkgName;
+            return info;
+        }
+        static const QRegularExpression genericPkgRe(
+            R"(^(.+)\.pkg\.tar(?:\.(?:zst|xz|gz|bz2|lz4|lzo|lz|Z))?$)",
+            QRegularExpression::CaseInsensitiveOption);
+        if (auto m = genericPkgRe.match(fileName); m.hasMatch()) {
+            const QString stem = m.captured(1);
+            const QString slug = sanitizeSlug(stem);
+            info.valid = true;
+            info.kind = "pkg";
+            info.name = slug;
+            info.displayName = stem;
+            info.id = "repo:" + slug;
+            return info;
+        }
+        return info;
+    }
+
+    if (kind == "deb") {
+        const QString stem = fileName.left(fileName.size() - 4);
+        if (stem.isEmpty())
+            return info;
+        // Standard Debian naming: <pkg>_<version>_<arch>.deb
+        const QStringList underParts = stem.split('_');
+        if (underParts.size() >= 2 && !underParts[0].isEmpty()) {
+            info.displayName = underParts[0];
+            info.name = sanitizeSlug(underParts[0]);
+            info.version = underParts[1];
+        } else {
+            parseStemNameAndVersion(stem, info.displayName, info.name, info.version);
+        }
+        info.valid = true;
+        info.kind = "deb";
+        info.id = "deb:" + info.name;
+        return info;
+    }
+
+    if (kind == "rpm") {
+        const QString stem = fileName.left(fileName.size() - 4);
+        if (stem.isEmpty())
+            return info;
+        // Standard RPM naming: <name>-<ver>-<rel>.<arch>.rpm
+        static const QRegularExpression rpmRe(R"(^(.+)-([0-9][^-]*)-([^-]+)\.([^.]+)$)");
+        if (auto m = rpmRe.match(stem); m.hasMatch()) {
+            info.displayName = m.captured(1);
+            info.name = sanitizeSlug(m.captured(1));
+            info.version = m.captured(2);
+        } else {
+            parseStemNameAndVersion(stem, info.displayName, info.name, info.version);
+        }
+        info.valid = true;
+        info.kind = "rpm";
+        info.id = "rpm:" + info.name;
+        return info;
+    }
+
+    if (kind == "archive") {
+        QString stem = fileName;
+        const QString lower = fileName.toLower();
+        for (const char *ext : {".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tgz", ".txz", ".tbz2", ".zip"}) {
+            const QString s = QLatin1String(ext);
+            if (lower.endsWith(s)) {
+                stem = fileName.left(fileName.size() - s.size());
+                break;
+            }
+        }
+        if (stem.isEmpty())
+            return info;
+        parseStemNameAndVersion(stem, info.displayName, info.name, info.version);
+        info.valid = true;
+        info.kind = "archive";
+        info.id = "archive:" + info.name;
+        return info;
+    }
+
+    if (kind == "flatpakref") {
+        const QString stem = fileName.left(fileName.size() - 11);
+        const QString slug = sanitizeSlug(stem);
+        info.valid = true;
+        info.kind = "flatpakref";
+        info.name = stem.isEmpty() ? slug : stem;
+        info.displayName = stem.isEmpty() ? fileName : stem;
+        info.id = "flatpak:" + info.name;
+        return info;
+    }
+
+    if (kind == "script") {
+        const QString stem = fi.completeBaseName();
+        parseStemNameAndVersion(stem, info.displayName, info.name, info.version);
+        info.valid = true;
+        info.kind = "script";
+        info.id = "script:" + info.name;
+        return info;
+    }
+
+    return info;
+}
+
+void evaluateAndRankSearchResult(SearchResult &item,
+                                 const QString &query,
+                                 bool hasYay,
+                                 bool hasBsdtar,
+                                 bool hasMakepkg) {
+    Q_UNUSED(hasMakepkg);
+    const QString k = item.kind.isEmpty() ? item.source : item.kind;
+    const QString arch = hostArch();
+    const QString checkName = !item.assetName.isEmpty() ? item.assetName
+                              : (!item.localPath.isEmpty() ? QFileInfo(item.localPath).fileName() : item.name);
+
+    // 1. Validate installability (preserve pre-existing unavailableReason e.g. from GitHub release check).
+    if (item.installable) {
+        if (item.source == "aur" && !hasYay) {
+            item.installable = false;
+            item.unavailableReason = QStringLiteral("yay is not installed");
+        } else if ((k == "deb" || k == "rpm" || k == "archive") && !hasBsdtar) {
+            item.installable = false;
+            item.unavailableReason = QStringLiteral("bsdtar is required to extract this package");
+        } else if (!checkName.isEmpty() && (k == "appimage" || k == "deb" || k == "rpm" || k == "archive" || k == "pkg")) {
+            const QString low = checkName.toLower();
+            for (const QString &bad : wrongArchTokens(arch)) {
+                if (low.contains(bad)) {
+                    item.installable = false;
+                    item.unavailableReason = QString("Incompatible CPU architecture (%1 required)").arg(arch);
+                    break;
+                }
+            }
+            if (item.installable && item.source == "local" && !item.localPath.isEmpty() && !QFileInfo::exists(item.localPath)) {
+                item.installable = false;
+                item.unavailableReason = QStringLiteral("File no longer exists on disk");
+            }
+        }
+    }
+
+    // 2. Compute best-first ranking score.
+    // Non-installable items ALWAYS get strongly negative scores so they sort to the bottom and appear greyed out.
+    if (!item.installable) {
+        item.installScore = -10000;
+        return;
+    }
+
+    int score = 0;
+
+    // Source & format tier (Native Arch/Omarchy Pacman > AUR > Local Downloads > Flathub > Verified GitHub > Direct Web > Web Page)
+    if (item.source == "repo") {
+        score += (item.repository == "omarchy") ? 950 : 900;
+    } else if (item.source == "aur") {
+        score += 780;
+        const QString lowName = item.name.toLower();
+        if (lowName.endsWith("-bin")) score += 35;
+        else if (lowName.endsWith("-appimage")) score += 20;
+        else if (lowName.endsWith("-git")) score -= 25;
+        if (item.outOfDate) score -= 45;
+        score += std::min(40, item.votesOrStars / 10);
+    } else if (item.source == "local") {
+        score += 740;
+        if (k == "pkg") score += 90;
+        else if (k == "appimage") score += 60;
+        else if (k == "archive") score += 45;
+        else if (k == "deb") score += 40;
+        else if (k == "rpm") score += 35;
+        else if (k == "flatpakref") score += 30;
+        else if (k == "script") score -= 80;
+    } else if (item.source == "flatpak") {
+        score += 700;
+    } else if (item.source == "github") {
+        score += !item.downloadUrl.isEmpty() ? 660 : 560;
+        if (k == "pkg") score += 60;
+        else if (k == "appimage") score += 45;
+        else if (k == "archive") score += 30;
+        else if (k == "deb" || k == "rpm") score += 25;
+        score += std::min(35, item.votesOrStars / 500);
+    } else if (item.source == "web") {
+        if (k == "webpage") {
+            score += 200; // Web pages require scanning or manual browsing — rank below direct installers.
+        } else {
+            score += 640; // Direct Linux download link (or scanned from page)
+            if (k == "pkg") score += 50;
+            else if (k == "appimage") score += 35;
+        }
+    }
+
+    // Query relevance boost so exact package/app matches rise to the very top of the list.
+    const QString needle = query.trimmed().toLower();
+    if (!needle.isEmpty()) {
+        const QString lname = item.name.toLower();
+        const QString ldisp = item.displayName.toLower();
+        const QString lrepo = item.repository.toLower();
+        if (lname == needle || ldisp == needle || lrepo == needle)
+            score += 300;
+        else if (lname == (needle + "-bin") || lname == (needle + "-appimage"))
+            score += 260;
+        else if (lname.startsWith(needle) || ldisp.startsWith(needle))
+            score += 120;
+        else if (lname.contains(needle) || ldisp.contains(needle))
+            score += 60;
+    }
+
+    item.installScore = score;
 }
 
 } // namespace Parsers

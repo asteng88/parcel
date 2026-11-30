@@ -6,19 +6,29 @@
 #include <QVector>
 
 struct SearchResult {
-    QString id;              // "repo:<pkg>", "aur:<pkg>", "github:<owner/repo>"
+    QString id;              // "repo:<pkg>", "aur:<pkg>", "flatpak:<id>", "github:<owner/repo>", "web:<url>", "local:<slug>"
     QString name;
     QString displayName;
-    QString source;          // "repo", "aur", "github"
-    QString repository;      // "extra", "omarchy", "aur", or "owner/repo"
+    QString source;          // "repo", "aur", "flatpak", "github", "web", "local"
+    QString kind;            // "repo", "aur", "flatpak", "appimage", "archive", "deb", "pkg", "flatpakref", "script", "webpage"
+    QString repository;      // "extra", "omarchy", "aur", "flathub", "owner/repo", etc.
+    QString packageId;       // pacman pkgname, Flatpak appId, or slug
     QString version;
     QString description;
-    QString url;
+    QString url;             // Homepage or webpage URL
+    QString downloadUrl;     // Direct asset download URL when available
+    QString localPath;       // Local file path when source == "local"
+    QString assetName;       // Asset filename when applicable
+    QString arch;
     QString maintainer;
+    qint64 sizeBytes = 0;
     int votesOrStars = 0;
     bool installedOnSystem = false;
     bool installedByParcel = false;
     bool outOfDate = false;
+    bool installable = true;
+    QString unavailableReason;
+    int installScore = 0;
 
     QVariantMap toVariantMap() const;
 };
@@ -29,18 +39,87 @@ struct GithubReleaseInfo {
     QString releaseName;
     QString htmlUrl;
     QString assetName;
+    QString assetKind;       // "appimage", "pkg", "deb", "archive", "flatpakref"
     QString downloadUrl;
     qint64 assetSize = 0;
     QString error;
 };
 
+struct FlatpakInstalledEntry {
+    QString appId;
+    QString name;
+    QString version;
+    QString origin;
+    bool systemScope = false;
+};
+
+struct ElectronManifestInfo {
+    bool valid = false;
+    QString version;
+    QString downloadUrl;
+};
+
+struct ManualOnlineSource {
+    bool valid = false;
+    bool cleared = false;
+    QString githubRepo;
+    QString aurPkgbase;
+    QString updateFeedUrl;
+    QString sourceLabel;
+    QString error;
+};
+
+struct OperationProgressUpdate {
+    bool matched = false;
+    double progress = -1.0; // 0.0..1.0 when known, < 0 to leave unchanged/indeterminate
+    QString detail;
+};
+
+struct LocalPackageInfo {
+    bool valid = false;
+    QString kind;        // "appimage", "pkg", "deb", "archive", "flatpakref", "script"
+    QString id;          // "local:<slug>", "repo:<pkgname>", "deb:<slug>", "archive:<slug>", "flatpak:<slug>", "script:<slug>"
+    QString name;        // slug or Arch pkgname
+    QString displayName; // friendly display name
+    QString version;     // parsed version if present
+    QString filePath;    // absolute path
+    QString fileName;    // basename
+};
+
 namespace Parsers {
+
+QString hostArch();
+QString classifyFilename(const QString &fileName);
+bool isLinuxAssetName(const QString &fileName, const QString &arch = {});
+int assetRank(const QString &kind, const QString &fileName, const QString &arch = {}, const QString &preferKind = {});
+QString extractVersionFromText(const QString &text);
 
 QVector<SearchResult> parsePacmanSearch(const QString &output);
 QVector<SearchResult> parseAurSearchJson(const QByteArray &json, QString *error = nullptr);
 QHash<QString, QString> parseAurInfoVersions(const QByteArray &json, QString *error = nullptr);
+QVector<SearchResult> parseFlathubSearchJson(const QByteArray &json, const QString &arch = {}, QString *error = nullptr);
+QVector<SearchResult> parseFlatpakSearchOutput(const QString &output);
+QVector<FlatpakInstalledEntry> parseFlatpakListOutput(const QString &output);
+QHash<QString, QString> parseFlatpakUpdatesOutput(const QString &output);
+QString parseFlatpakRefAppId(const QString &content);
+
 QVector<SearchResult> parseGithubSearchJson(const QByteArray &json, QString *error = nullptr);
-GithubReleaseInfo parseGithubReleaseJson(const QByteArray &json, const QString &arch = {});
+GithubReleaseInfo parseGithubReleaseJson(const QByteArray &json, const QString &arch = {}, const QString &preferKind = {});
+QVector<SearchResult> parseGithubReleaseAssets(const QByteArray &json,
+                                               const QString &fullName,
+                                               const QString &repoName,
+                                               const QString &repoDescription,
+                                               int stars,
+                                               const QString &arch = {});
+
+QVector<SearchResult> parseDuckDuckGoHtml(const QString &html, const QString &arch = {}, int limit = 10);
+QVector<SearchResult> parseWebpageLinuxDownloads(const QString &html, const QString &baseUrl, const QString &arch = {}, int limit = 20);
+
+ElectronManifestInfo parseElectronUpdateManifest(const QString &text,
+                                                 const QString &baseUrl,
+                                                 const QString &arch = {},
+                                                 const QString &preferKind = {});
+ManualOnlineSource parseManualOnlineSource(const QString &rawInput);
 
 QHash<QString, QString> parseCheckupdatesOutput(const QString &output);
 QHash<QString, QString> parsePacmanInstalled(const QString &output);
@@ -55,8 +134,30 @@ QString parseGithubRepoReference(const QString &input);
 // Produces a safe lowercase identifier for AppImage directories and desktop files.
 QString sanitizeSlug(const QString &input);
 
-// Generates a desktop entry for an installed GitHub AppImage.
-QString desktopFileContents(const QString &slug, const QString &displayName,
-                            const QString &description, const QString &execPath);
+// Generates a desktop entry for an installed local or GitHub app.
+QString desktopFileContents(const QString &slug,
+                            const QString &displayName,
+                            const QString &description,
+                            const QString &execPath,
+                            const QString &iconName = QStringLiteral("parcel"),
+                            const QString &category = QStringLiteral("Utility"),
+                            const QString &mimeType = {},
+                            const QString &extraExecFlags = {});
+
+// Parses a single line of pacman / yay / makepkg / flatpak / build output into progress (0..1) and step detail.
+OperationProgressUpdate parseOperationProgress(const QString &rawLine, bool isAur, double currentProgress = -1.0);
+
+// Formats a byte count into a human-readable string (e.g. "12.4 MB").
+QString formatByteSize(qint64 bytes);
+
+// Recognizes local installable files (.AppImage, .pkg.tar.*, .deb, .rpm, Linux archives, .flatpakref, shell scripts).
+LocalPackageInfo parseLocalPackageFile(const QString &filePath);
+
+// Evaluates whether a search result can install cleanly on this system and computes a best-first priority score.
+void evaluateAndRankSearchResult(SearchResult &item,
+                                 const QString &query,
+                                 bool hasYay,
+                                 bool hasBsdtar,
+                                 bool hasMakepkg);
 
 } // namespace Parsers

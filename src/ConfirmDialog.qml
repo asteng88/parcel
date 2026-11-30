@@ -16,8 +16,10 @@ Dialog {
     property string titleText: ""
     property string bodyText: ""
     property string confirmLabel: qsTr("Uninstall")
+    property string cancelLabel: qsTr("Cancel")
 
     signal confirmed()
+    signal cancelled()
 
     background: Rectangle {
         radius: theme.radius
@@ -64,7 +66,7 @@ Dialog {
                 Label {
                     id: cancelLbl
                     anchors.centerIn: parent
-                    text: qsTr("Cancel")
+                    text: dialog.cancelLabel
                     color: "#d0d0de"
                     font.pixelSize: 13
                 }
@@ -74,7 +76,10 @@ Dialog {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: dialog.close()
+                    onClicked: {
+                        dialog.close()
+                        dialog.cancelled()
+                    }
                 }
             }
 

@@ -16,7 +16,7 @@ Rectangle {
 
     Rectangle {
         anchors.centerIn: parent
-        width: Math.min(parent.width - 48, 480)
+        width: Math.min(parent.width - 48, 500)
         implicitHeight: sheetCol.implicitHeight + 40
         radius: theme.radius
         color: "#16161c"
@@ -50,14 +50,16 @@ Rectangle {
 
             Repeater {
                 model: [
-                    { key: "1 / 2", desc: qsTr("Switch between Installed and Discover") },
-                    { key: "/  Ctrl+F", desc: qsTr("Search packages, AUR, and GitHub") },
-                    { key: "Space", desc: qsTr("Install, update selected app, or check updates") },
+                    { key: "1 / 2 / 3", desc: qsTr("Switch between Installed, Discover, and Downloads") },
+                    { key: "/  Ctrl+F", desc: qsTr("Search Repos, AUR, Flathub, GitHub, Web & Downloads") },
+                    { key: "Space", desc: qsTr("Install, scan page, update selected app, or check updates") },
                     { key: "U", desc: qsTr("Check all Parcel apps for updates") },
                     { key: "Shift+U", desc: qsTr("Update all outdated apps") },
+                    { key: "D", desc: qsTr("Discover existing AppImages, local installs & Flatpaks") },
                     { key: "X", desc: qsTr("Uninstall selected app") },
                     { key: "J / K", desc: qsTr("Move selection down or up") },
                     { key: "L", desc: qsTr("Toggle Activity Log") },
+                    { key: "O  Ctrl+,", desc: qsTr("Toggle Parcel & AUR Options") },
                     { key: "?", desc: qsTr("Toggle this shortcut guide") },
                     { key: "Q", desc: qsTr("Quit Parcel") }
                 ]

@@ -16,4 +16,5 @@ Exec=parcel %f
 Icon=parcel
 Terminal=false
 Categories=System;Utility;PackageManager;
+MimeType=application/vnd.appimage;application/x-iso9660-appimage;application/vnd.debian.binary-package;application/x-rpm;application/zstd;application/x-zstd-compressed-tar;application/x-xz-compressed-tar;application/x-flatpak-ref;application/vnd.flatpak.ref;
 StartupWMClass=parcel

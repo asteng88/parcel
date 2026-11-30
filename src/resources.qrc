@@ -1,9 +1,17 @@
 <RCC>
     <qresource prefix="/">
         <file alias="Main.qml">Main.qml</file>
+        <file alias="DetailInspectorPane.qml">DetailInspectorPane.qml</file>
+        <file alias="InstalledDetailPane.qml">InstalledDetailPane.qml</file>
+        <file alias="OnlineSourceDialog.qml">OnlineSourceDialog.qml</file>
+        <file alias="AurPublishDialog.qml">AurPublishDialog.qml</file>
+        <file alias="DuplicateMenuDialog.qml">DuplicateMenuDialog.qml</file>
+        <file alias="PkgbuildPreviewDialog.qml">PkgbuildPreviewDialog.qml</file>
+        <file alias="OptionsOverlay.qml">OptionsOverlay.qml</file>
         <file alias="ShortcutOverlay.qml">ShortcutOverlay.qml</file>
         <file alias="AuthDialog.qml">AuthDialog.qml</file>
         <file alias="ConfirmDialog.qml">ConfirmDialog.qml</file>
+        <file alias="parcel.png">parcel.png</file>
         <file alias="skill/SKILL.md">skill/SKILL.md</file>
         <file alias="i18n/en.json">i18n/en.json</file>
         <file alias="i18n/da.json">i18n/da.json</file>

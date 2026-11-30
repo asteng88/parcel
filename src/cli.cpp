@@ -18,11 +18,14 @@ namespace {
 
 void printUsage(QTextStream &out) {
     out << "Usage:\n"
-        << "  parcel [open]                              Open the Parcel desktop window\n"
-        << "  parcel list [--json]                       List apps installed through Parcel\n"
-        << "  parcel search <query> [--source all|repo|aur|github] [--json]\n"
-        << "                                             Search Arch/Omarchy repos, AUR, and GitHub\n"
-        << "  parcel check-updates [--json]              Check Parcel-installed apps for updates\n"
+        << "  parcel [open|<file>]                       Open Parcel (or install a local .AppImage / .pkg.tar.* / .deb / archive)\n"
+        << "  parcel list [--json]                       List apps tracked through Parcel\n"
+        << "  parcel discover [--json]                   Discover existing AppImages, ~/.local/opt apps, and Flatpaks\n"
+        << "  parcel downloads [--json]                  List installable packages in ~/Downloads\n"
+        << "  parcel install <file>                      Install a local .AppImage, .pkg.tar.*, .deb, archive, or .flatpakref\n"
+        << "  parcel search <query> [--source all|downloads|repo|aur|flatpak|github|web] [--json]\n"
+        << "                                             Search Arch/Omarchy repos, AUR, Flathub, GitHub, Web, and Downloads\n"
+        << "  parcel check-updates [--json]              Check Parcel-tracked apps for updates\n"
         << "  parcel skill install                       Install the Parcel agent skill\n";
 }
 
@@ -62,7 +65,8 @@ bool isCliCommand(const QStringList &args) {
     const QString &cmd = args[1];
     if (cmd == "open")
         return false;
-    return cmd == "list" || cmd == "search" || cmd == "check-updates" ||
+    return cmd == "list" || cmd == "discover" || cmd == "downloads" || cmd == "install" ||
+           cmd == "search" || cmd == "check-updates" ||
            cmd == "skill" || cmd == "--help" || cmd == "-h" ||
            cmd == "--version" || cmd == "-v";
 }
@@ -78,7 +82,7 @@ int run(const QStringList &args) {
         return 0;
     }
     if (cmd == "--version" || cmd == "-v") {
-        out << "parcel 0.1.0\n";
+        out << "parcel 0.2.0\n";
         return 0;
     }
     if (cmd == "skill") {
@@ -89,6 +93,21 @@ int run(const QStringList &args) {
     }
 
     Backend backend;
+
+    if (cmd == "discover") {
+        const int added = backend.discoverInstalledApps();
+        const QVariantList apps = backend.installedApps();
+        if (json) {
+            QJsonObject root;
+            root["discovered"] = added;
+            root["count"] = apps.size();
+            root["apps"] = QJsonArray::fromVariantList(apps);
+            out << QJsonDocument(root).toJson(QJsonDocument::Indented);
+        } else {
+            out << "Discovered " << added << " additional app(s). Total tracked: " << apps.size() << ".\n";
+        }
+        return 0;
+    }
 
     if (cmd == "list") {
         const QVariantList apps = backend.installedApps();
@@ -117,6 +136,66 @@ int run(const QStringList &args) {
         return 0;
     }
 
+    if (cmd == "downloads") {
+        const QVariantList items = backend.downloadPackages();
+        if (json) {
+            QJsonObject root;
+            root["directory"] = backend.downloadsDir();
+            root["count"] = items.size();
+            root["packages"] = QJsonArray::fromVariantList(items);
+            out << QJsonDocument(root).toJson(QJsonDocument::Indented);
+        } else if (items.isEmpty()) {
+            out << "No installable packages found in " << backend.downloadsDir() << ".\n";
+        } else {
+            for (const auto &v : items) {
+                const QVariantMap m = v.toMap();
+                out << m.value("kind").toString() << "\t"
+                    << m.value("displayName").toString() << "\t"
+                    << m.value("version").toString() << "\t"
+                    << m.value("sizeLabel").toString() << "\t"
+                    << m.value("fileName").toString() << "\n";
+            }
+        }
+        return 0;
+    }
+
+    if (cmd == "install") {
+        const QString target = args.value(2).trimmed();
+        if (target.isEmpty()) {
+            err << "Error: install requires a path to an .AppImage, .pkg.tar.*, .deb, archive, or .flatpakref file\n";
+            return 1;
+        }
+        QEventLoop loop;
+        bool ok = false;
+        QObject::connect(&backend, &Backend::operationFinished, &loop, [&](bool succeeded) {
+            ok = succeeded;
+            loop.quit();
+        });
+        QObject::connect(&backend, &Backend::authPromptChanged, &loop, [&]() {
+            if (backend.authPromptPending()) {
+                err << "Error: administrator password required; open Parcel GUI or run with sudo pacman -U\n";
+                backend.cancelAuthPrompt();
+                ok = false;
+                loop.quit();
+            }
+        });
+        backend.installLocalFile(target);
+        if (!backend.errorMessage().isEmpty() && !backend.busy()) {
+            err << "Error: " << backend.errorMessage() << "\n";
+            return 1;
+        }
+        if (backend.busy())
+            loop.exec();
+        if (!ok) {
+            if (!backend.errorMessage().isEmpty())
+                err << "Error: " << backend.errorMessage() << "\n";
+            return 1;
+        }
+        if (!backend.statusMessage().isEmpty())
+            out << backend.statusMessage() << "\n";
+        return 0;
+    }
+
     if (cmd == "search") {
         QString source = "all";
         QStringList queryParts;
@@ -130,7 +209,7 @@ int run(const QStringList &args) {
             queryParts.append(args[i]);
         }
         const QString query = queryParts.join(' ').trimmed();
-        if (query.isEmpty()) {
+        if (query.isEmpty() && source != "downloads") {
             err << "Error: search requires a query\n";
             return 1;
         }

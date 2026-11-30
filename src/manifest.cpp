@@ -7,26 +7,93 @@
 #include <QSaveFile>
 #include <QStandardPaths>
 
+namespace {
+
+QString inferDefaultKind(const ParcelApp &app) {
+    if (app.source == "repo")
+        return "repo";
+    if (app.source == "aur")
+        return "aur";
+    if (app.source == "flatpak")
+        return "flatpak";
+    if (app.source == "github") {
+        if (app.repository == "archive" || app.binaryPath.contains("/.local/opt/"))
+            return "archive";
+        if (app.repository == "deb")
+            return "deb";
+        return "appimage";
+    }
+    if (app.source == "local") {
+        if (app.repository == "archive")
+            return "archive";
+        if (app.repository == "deb")
+            return "deb";
+        if (app.repository == "pkg")
+            return "pkg";
+        return "appimage";
+    }
+    return app.source;
+}
+
+} // namespace
+
 QJsonObject ParcelApp::toJson() const {
     QJsonObject obj;
     obj["id"] = id;
     obj["name"] = name;
     obj["displayName"] = displayName;
     obj["source"] = source;
+    if (!kind.isEmpty())
+        obj["kind"] = kind;
+    if (!installMode.isEmpty() && installMode != "default")
+        obj["installMode"] = installMode;
+    if (!packageId.isEmpty())
+        obj["packageId"] = packageId;
     obj["repository"] = repository;
     obj["description"] = description;
     obj["url"] = url;
+    if (!downloadUrl.isEmpty())
+        obj["downloadUrl"] = downloadUrl;
+    if (!githubRepo.isEmpty())
+        obj["githubRepo"] = githubRepo;
+    if (!aurPkgbase.isEmpty())
+        obj["aurPkgbase"] = aurPkgbase;
+    if (!updateFeedUrl.isEmpty())
+        obj["updateFeedUrl"] = updateFeedUrl;
+    if (!updateSourceLabel.isEmpty())
+        obj["updateSourceLabel"] = updateSourceLabel;
+    if (!updateUrl.isEmpty())
+        obj["updateUrl"] = updateUrl;
+    if (!updateNote.isEmpty())
+        obj["updateNote"] = updateNote;
     obj["installedVersion"] = installedVersion;
     obj["latestVersion"] = latestVersion;
     obj["installedAt"] = installedAt;
     if (!binaryPath.isEmpty())
         obj["binaryPath"] = binaryPath;
+    if (!localPath.isEmpty())
+        obj["localPath"] = localPath;
     if (!symlinkPath.isEmpty())
         obj["symlinkPath"] = symlinkPath;
     if (!desktopPath.isEmpty())
         obj["desktopPath"] = desktopPath;
     if (!assetName.isEmpty())
         obj["assetName"] = assetName;
+    if (!pkgbuildPath.isEmpty())
+        obj["pkgbuildPath"] = pkgbuildPath;
+    if (!previousPkgPath.isEmpty())
+        obj["previousPkgPath"] = previousPkgPath;
+    if (!previousVersion.isEmpty())
+        obj["previousVersion"] = previousVersion;
+    if (!aurPublishedPkg.isEmpty())
+        obj["aurPublishedPkg"] = aurPublishedPkg;
+    if (!aurPublishedVersion.isEmpty())
+        obj["aurPublishedVersion"] = aurPublishedVersion;
+    if (waylandForced)
+        obj["waylandForced"] = true;
+    obj["inMenu"] = inMenu;
+    if (!menuCategory.isEmpty())
+        obj["menuCategory"] = menuCategory;
     obj["updateAvailable"] = updateAvailable;
     return obj;
 }
@@ -38,35 +105,80 @@ ParcelApp ParcelApp::fromJson(const QJsonObject &obj) {
     app.displayName = obj.value("displayName").toString(app.name);
     app.source = obj.value("source").toString();
     app.repository = obj.value("repository").toString();
+    app.kind = obj.value("kind").toString();
+    if (app.kind.isEmpty())
+        app.kind = inferDefaultKind(app);
+    app.installMode = obj.value("installMode").toString("default");
+    app.packageId = obj.value("packageId").toString();
+    if (app.packageId.isEmpty() && (app.source == "repo" || app.source == "aur" || app.source == "flatpak"))
+        app.packageId = app.name;
     app.description = obj.value("description").toString();
     app.url = obj.value("url").toString();
+    app.downloadUrl = obj.value("downloadUrl").toString();
+    app.githubRepo = obj.value("githubRepo").toString();
+    if (app.githubRepo.isEmpty() && app.source == "github" && app.repository.contains('/'))
+        app.githubRepo = app.repository;
+    app.aurPkgbase = obj.value("aurPkgbase").toString();
+    app.updateFeedUrl = obj.value("updateFeedUrl").toString();
+    app.updateSourceLabel = obj.value("updateSourceLabel").toString();
+    app.updateUrl = obj.value("updateUrl").toString();
+    app.updateNote = obj.value("updateNote").toString();
     app.installedVersion = obj.value("installedVersion").toString();
     app.latestVersion = obj.value("latestVersion").toString(app.installedVersion);
     app.installedAt = obj.value("installedAt").toString();
     app.binaryPath = obj.value("binaryPath").toString();
+    app.localPath = obj.value("localPath").toString();
     app.symlinkPath = obj.value("symlinkPath").toString();
     app.desktopPath = obj.value("desktopPath").toString();
     app.assetName = obj.value("assetName").toString();
+    app.pkgbuildPath = obj.value("pkgbuildPath").toString();
+    app.previousPkgPath = obj.value("previousPkgPath").toString();
+    app.previousVersion = obj.value("previousVersion").toString();
+    app.aurPublishedPkg = obj.value("aurPublishedPkg").toString();
+    app.aurPublishedVersion = obj.value("aurPublishedVersion").toString();
+    app.waylandForced = obj.value("waylandForced").toBool(false);
+    app.inMenu = obj.value("inMenu").toBool(!app.desktopPath.isEmpty());
+    app.menuCategory = obj.value("menuCategory").toString();
     app.updateAvailable = obj.value("updateAvailable").toBool(false);
     return app;
 }
 
 QVariantMap ParcelApp::toVariantMap() const {
+    const QString effectiveKind = kind.isEmpty() ? inferDefaultKind(*this) : kind;
     return {
         {"id", id},
         {"name", name},
         {"displayName", displayName.isEmpty() ? name : displayName},
         {"source", source},
+        {"kind", effectiveKind},
+        {"installMode", installMode.isEmpty() ? QString("default") : installMode},
+        {"packageId", packageId},
         {"repository", repository},
         {"description", description},
         {"url", url},
+        {"downloadUrl", downloadUrl},
+        {"githubRepo", githubRepo},
+        {"aurPkgbase", aurPkgbase},
+        {"updateFeedUrl", updateFeedUrl},
+        {"updateSourceLabel", updateSourceLabel},
+        {"updateUrl", updateUrl},
+        {"updateNote", updateNote},
         {"installedVersion", installedVersion},
         {"latestVersion", latestVersion},
         {"installedAt", installedAt},
         {"binaryPath", binaryPath},
+        {"localPath", localPath},
         {"symlinkPath", symlinkPath},
         {"desktopPath", desktopPath},
         {"assetName", assetName},
+        {"pkgbuildPath", pkgbuildPath},
+        {"previousPkgPath", previousPkgPath},
+        {"previousVersion", previousVersion},
+        {"aurPublishedPkg", aurPublishedPkg},
+        {"aurPublishedVersion", aurPublishedVersion},
+        {"waylandForced", waylandForced},
+        {"inMenu", inMenu},
+        {"menuCategory", menuCategory},
         {"updateAvailable", updateAvailable},
         {"missingFromSystem", missingFromSystem},
         {"installedByParcel", true},

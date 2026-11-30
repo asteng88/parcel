@@ -1,7 +1,9 @@
 // Parcel — search, install, update, and remove apps on Omarchy.
 
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QIcon>
+#include <QMetaObject>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
@@ -25,12 +27,14 @@ int main(int argc, char *argv[]) {
         rawArgs.append(QString::fromLocal8Bit(argv[i]));
 
     const bool cliMode = Cli::isCliCommand(rawArgs);
-    if (cliMode && qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM"))
+    if (cliMode) {
         qputenv("QT_QPA_PLATFORM", "offscreen");
+        qputenv("QT_QPA_PLATFORMTHEME", "");
+    }
 
     QGuiApplication app(argc, argv);
     app.setApplicationName("parcel");
-    app.setApplicationVersion("0.1.0");
+    app.setApplicationVersion("0.2.0");
 
     if (cliMode)
         return Cli::run(app.arguments());
@@ -38,7 +42,7 @@ int main(int argc, char *argv[]) {
     // Matches the window to parcel.desktop, so the compositor (Wayland app_id)
     // and the launcher pick up the installed icon.
     app.setDesktopFileName("parcel");
-    app.setWindowIcon(QIcon::fromTheme("parcel"));
+    app.setWindowIcon(QIcon(QStringLiteral(":/parcel.png")));
 
     QQuickStyle::setStyle("Material");
 
@@ -58,6 +62,17 @@ int main(int argc, char *argv[]) {
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return 1;
+
+    // Support opening a local .AppImage or .pkg.tar.* file directly (e.g. `parcel foo.AppImage` or `Exec=parcel %f`).
+    const QStringList args = app.arguments();
+    if (args.size() >= 2 && args[1] != "open") {
+        const QString candidate = args[1];
+        if (candidate.startsWith("file://") || QFileInfo::exists(candidate)) {
+            QMetaObject::invokeMethod(&backend, [&backend, candidate]() {
+                backend.installLocalFile(candidate);
+            }, Qt::QueuedConnection);
+        }
+    }
 
     return app.exec();
 }
