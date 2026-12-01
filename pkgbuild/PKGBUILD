@@ -1,8 +1,9 @@
-pkgname=parcel
+pkgname=omarchy-parcel
 pkgver=0.2.0
 pkgrel=1
 pkgdesc='Search, install, update, and remove apps on Omarchy'
 arch=('x86_64' 'aarch64')
+url='https://github.com/asteng88/parcel'
 license=('MIT')
 depends=('qt6-base' 'qt6-declarative' 'qt6-wayland' 'xdg-desktop-portal' 'pacman-contrib' 'libarchive')
 optdepends=(
