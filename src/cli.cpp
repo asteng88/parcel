@@ -82,7 +82,7 @@ int run(const QStringList &args) {
         return 0;
     }
     if (cmd == "--version" || cmd == "-v") {
-        out << "parcel 0.2.0\n";
+        out << "parcel 0.3.0\n";
         return 0;
     }
     if (cmd == "skill") {

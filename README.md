@@ -80,16 +80,24 @@
 
 ## Install on Omarchy / Arch Linux
 
-### Option 1 — Prebuilt Arch Package (Recommended)
+### Option 1 — Native Omarchy Installer (Recommended)
 
-Download `parcel-0.2.0-1-x86_64.pkg.tar.zst` (and optional `.sha256`) from [GitHub Releases](https://github.com/asteng88/parcel/releases/latest):
+Downloads, verifies the SHA-256 checksum, replaces any legacy `parcel` v0.2.0 package cleanly, and installs `omarchy-parcel` via `pacman`:
 
 ```bash
-sha256sum -c parcel-0.2.0-1-x86_64.pkg.tar.zst.sha256
-sudo pacman -U parcel-0.2.0-1-x86_64.pkg.tar.zst
+curl -fsSL https://github.com/asteng88/parcel/releases/download/v0.3.0/install-omarchy-parcel.sh | bash
 ```
 
-### Option 2 — Build & Install from Source
+### Option 2 — Manual Prebuilt Arch Package
+
+Download `omarchy-parcel-0.3.0-1-x86_64.pkg.tar.zst` (and `.sha256`) from [GitHub Releases](https://github.com/asteng88/parcel/releases/latest):
+
+```bash
+sha256sum -c omarchy-parcel-0.3.0-1-x86_64.pkg.tar.zst.sha256
+sudo pacman -U omarchy-parcel-0.3.0-1-x86_64.pkg.tar.zst
+```
+
+### Option 3 — Build & Install from Source
 
 ```bash
 git clone https://github.com/asteng88/parcel.git

@@ -31,7 +31,7 @@
 
 namespace {
 
-constexpr auto kUserAgent = "Parcel/0.2.0 (Omarchy; Linux)";
+constexpr auto kUserAgent = "Parcel/0.3.0 (Omarchy; Linux)";
 constexpr auto kBrowserUserAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
 
 QNetworkRequest makeRequest(const QUrl &url, bool github = false, bool browserUa = false) {

@@ -1,5 +1,5 @@
 pkgname=omarchy-parcel
-pkgver=0.2.0
+pkgver=0.3.0
 pkgrel=1
 pkgdesc='Search, install, update, and remove apps on Omarchy'
 arch=('x86_64' 'aarch64')
