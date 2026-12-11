@@ -12,13 +12,13 @@ ApplicationWindow {
     minimumHeight: 520
     visible: true
     title: "Parcel"
-    color: "#0e0e10"
+    color: theme.bg
 
-    Material.theme: Material.Dark
+    Material.theme: theme.isDark ? Material.Dark : Material.Light
     Material.accent: theme.accent
     Material.roundedScale: theme.radius
 
-    property int activeTab: 0 // 0 = Installed, 1 = Discover, 2 = Downloads
+    property int activeTab: 0 // 0 = Installed, 1 = Discover, 2 = Downloads, 3 = Utilities, 4 = Firmware
     property bool helpVisible: false
     property bool optionsVisible: false
     property bool logVisible: false
@@ -26,7 +26,7 @@ ApplicationWindow {
     property int selectedSearchIndex: 0
     property int selectedDownloadIndex: 0
     property var pendingScriptItem: null
-    property bool typingActive: searchField.activeFocus || authDialog.opened || confirmDialog.opened || previousVersionDialog.opened || onlineSourceDialog.opened || aurPublishDialog.opened || duplicateMenuDialog.opened || pkgbuildDialog.opened || win.optionsVisible
+    property bool typingActive: searchField.activeFocus || authDialog.opened || confirmDialog.opened || previousVersionDialog.opened || onlineSourceDialog.opened || aurPublishDialog.opened || duplicateMenuDialog.opened || pkgbuildDialog.opened || downgradeDialog.opened || win.optionsVisible
 
     property var selectedInstalledApp: {
         const list = backend.installedApps
@@ -62,7 +62,9 @@ ApplicationWindow {
 
     function sourceBadgeLabel(source, repo, kind) {
         if (source === "repo")
-            return repo === "omarchy" ? "OMARCHY" : (repo ? repo.toUpperCase() : "REPO")
+            return repo ? repo.toUpperCase() : "FEDORA"
+        if (source === "copr")
+            return "COPR"
         if (source === "aur")
             return "AUR"
         if (source === "flatpak")
@@ -71,7 +73,9 @@ ApplicationWindow {
             return "GITHUB"
         if (source === "web")
             return "WEB"
-        if (source === "local-pkg" || kind === "pkg")
+        if (source === "local-pkg" || kind === "rpm")
+            return "RPM"
+        if (kind === "pkg")
             return "ARCH PKG"
         if (source === "local") {
             if (kind === "archive" || repo === "archive") return "ARCHIVE"
@@ -217,8 +221,10 @@ ApplicationWindow {
     Shortcut { sequence: "1"; context: Qt.ApplicationShortcut; enabled: !win.typingActive; onActivated: { win.helpVisible = false; win.optionsVisible = false; win.activeTab = 0 } }
     Shortcut { sequence: "2"; context: Qt.ApplicationShortcut; enabled: !win.typingActive; onActivated: { win.helpVisible = false; win.optionsVisible = false; win.activeTab = 1 } }
     Shortcut { sequence: "3"; context: Qt.ApplicationShortcut; enabled: !win.typingActive; onActivated: { win.helpVisible = false; win.optionsVisible = false; win.activeTab = 2; backend.refreshDownloads() } }
+    Shortcut { sequence: "4"; context: Qt.ApplicationShortcut; enabled: !win.typingActive; onActivated: { win.helpVisible = false; win.optionsVisible = false; win.activeTab = 3 } }
+    Shortcut { sequence: "5"; context: Qt.ApplicationShortcut; enabled: !win.typingActive; onActivated: { win.helpVisible = false; win.optionsVisible = false; win.activeTab = 4 } }
     Shortcut { sequence: "U"; context: Qt.ApplicationShortcut; enabled: !win.typingActive && !win.helpVisible && !win.optionsVisible; onActivated: backend.checkUpdates() }
-    Shortcut { sequence: "Shift+U"; context: Qt.ApplicationShortcut; enabled: !win.typingActive && !win.helpVisible && !win.optionsVisible; onActivated: if (backend.updateCount > 0 && !backend.busy) backend.updateAll() }
+    Shortcut { sequence: "Shift+U"; context: Qt.ApplicationShortcut; enabled: !win.typingActive && !win.helpVisible && !win.optionsVisible; onActivated: if (backend.selectedUpdateCount > 0 && !backend.busy) backend.updateSelected() }
     Shortcut { sequence: "D"; context: Qt.ApplicationShortcut; enabled: !win.typingActive && !win.helpVisible && !win.optionsVisible && win.activeTab === 0; onActivated: backend.discoverInstalledApps() }
     Shortcut { sequence: "L"; context: Qt.ApplicationShortcut; enabled: !win.typingActive && !win.helpVisible && !win.optionsVisible; onActivated: win.logVisible = !win.logVisible }
     Shortcut {
@@ -442,25 +448,91 @@ ApplicationWindow {
                                     }
                                 }
                             }
+
+                            Rectangle {
+                                implicitWidth: utilTabLbl.implicitWidth + 22
+                                implicitHeight: 28
+                                radius: Math.max(0, theme.radius - 2)
+                                color: win.activeTab === 3 ? theme.accent : (utilTabMouse.containsMouse ? "#1d1d24" : "transparent")
+
+                                Label {
+                                    id: utilTabLbl
+                                    anchors.centerIn: parent
+                                    text: qsTr("Utilities")
+                                    color: win.activeTab === 3 ? theme.accentForeground : "#c8c8d2"
+                                    font.pixelSize: 13
+                                    font.weight: win.activeTab === 3 ? Font.DemiBold : Font.Medium
+                                }
+
+                                MouseArea {
+                                    id: utilTabMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: win.activeTab = 3
+                                }
+                            }
+
+                            Rectangle {
+                                implicitWidth: fwTabRow.implicitWidth + 22
+                                implicitHeight: 28
+                                radius: Math.max(0, theme.radius - 2)
+                                color: win.activeTab === 4 ? theme.accent : (fwTabMouse.containsMouse ? "#1d1d24" : "transparent")
+
+                                RowLayout {
+                                    id: fwTabRow
+                                    anchors.centerIn: parent
+                                    spacing: 6
+                                    Label {
+                                        text: qsTr("Firmware")
+                                        color: win.activeTab === 4 ? theme.accentForeground : "#c8c8d2"
+                                        font.pixelSize: 13
+                                        font.weight: win.activeTab === 4 ? Font.DemiBold : Font.Medium
+                                    }
+                                    Rectangle {
+                                        visible: backend.firmwareUpdateCount > 0
+                                        implicitWidth: Math.max(18, fwCountLbl.implicitWidth + 8)
+                                        implicitHeight: 17
+                                        radius: Math.min(4, theme.radius)
+                                        color: win.activeTab === 4 ? Qt.rgba(0, 0, 0, 0.22) : theme.accent
+                                        Label {
+                                            id: fwCountLbl
+                                            anchors.centerIn: parent
+                                            text: String(backend.firmwareUpdateCount)
+                                            color: theme.accentForeground
+                                            font.pixelSize: 11
+                                            font.weight: Font.Bold
+                                        }
+                                    }
+                                }
+
+                                MouseArea {
+                                    id: fwTabMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: win.activeTab = 4
+                                }
+                            }
                         }
                     }
 
                     Item { Layout.fillWidth: true }
 
-                    // Update All CTA
+                    // Update Selected CTA (Shelly-inspired selective updates)
                     Rectangle {
                         visible: backend.updateCount > 0
                         implicitWidth: updateAllLabel.implicitWidth + 24
                         implicitHeight: 34
                         radius: theme.radius
-                        color: backend.busy ? "#2a2a32" : theme.accent
-                        opacity: updateAllMouse.containsMouse && !backend.busy ? 0.9 : 1.0
+                        color: (backend.busy || backend.selectedUpdateCount === 0) ? "#2a2a32" : theme.accent
+                        opacity: updateAllMouse.containsMouse && !backend.busy && backend.selectedUpdateCount > 0 ? 0.9 : 1.0
 
                         Label {
                             id: updateAllLabel
                             anchors.centerIn: parent
-                            text: qsTr("Update All (%1)").arg(win.formatCount(backend.updateCount, translator.language))
-                            color: backend.busy ? "#8a8a98" : theme.accentForeground
+                            text: qsTr("Update Selected (%1)").arg(win.formatCount(backend.selectedUpdateCount, translator.language))
+                            color: (backend.busy || backend.selectedUpdateCount === 0) ? "#8a8a98" : theme.accentForeground
                             font.pixelSize: 13
                             font.weight: Font.DemiBold
                         }
@@ -469,9 +541,9 @@ ApplicationWindow {
                             id: updateAllMouse
                             anchors.fill: parent
                             hoverEnabled: true
-                            enabled: !backend.busy
+                            enabled: !backend.busy && backend.selectedUpdateCount > 0
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: backend.updateAll()
+                            onClicked: backend.updateSelected()
                         }
                     }
 
@@ -974,6 +1046,60 @@ ApplicationWindow {
                                     font.weight: backend.updateCount > 0 ? Font.DemiBold : Font.Normal
                                 }
 
+                                Rectangle {
+                                    implicitWidth: explicitFilterLbl.implicitWidth + 16
+                                    implicitHeight: 26
+                                    radius: theme.radius
+                                    color: backend.explicitOnlyFilter ? theme.accent : (explicitFilterMouse.containsMouse ? "#23232c" : "#18181f")
+                                    border.color: backend.explicitOnlyFilter ? theme.accent : "#2a2a35"
+                                    border.width: 1
+
+                                    Label {
+                                        id: explicitFilterLbl
+                                        anchors.centerIn: parent
+                                        text: qsTr("Explicit Only")
+                                        color: backend.explicitOnlyFilter ? theme.accentForeground : "#c4c4d2"
+                                        font.pixelSize: 11
+                                        font.weight: backend.explicitOnlyFilter ? Font.DemiBold : Font.Medium
+                                    }
+
+                                    MouseArea {
+                                        id: explicitFilterMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: backend.setExplicitOnlyFilter(!backend.explicitOnlyFilter)
+                                    }
+                                }
+
+                                Rectangle {
+                                    visible: backend.updateCount > 0
+                                    property bool allSelected: backend.selectedUpdateCount >= backend.updateCount && backend.updateCount > 0
+                                    implicitWidth: selAllLbl.implicitWidth + 16
+                                    implicitHeight: 26
+                                    radius: theme.radius
+                                    color: selAllMouse.containsMouse ? "#25252e" : "#1c1c23"
+                                    border.color: "#2c2c37"
+                                    border.width: 1
+
+                                    Label {
+                                        id: selAllLbl
+                                        anchors.centerIn: parent
+                                        text: parent.allSelected ? qsTr("Select None") : qsTr("Select All")
+                                        color: "#d4d4e2"
+                                        font.pixelSize: 11
+                                        font.weight: Font.Medium
+                                    }
+
+                                    MouseArea {
+                                        id: selAllMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: backend.selectAllUpdates(!parent.allSelected)
+                                    }
+                                }
+
                                 Item { Layout.fillWidth: true }
 
                                 Label {
@@ -1080,7 +1206,7 @@ ApplicationWindow {
                                 Label {
                                     Layout.fillWidth: true
                                     horizontalAlignment: Text.AlignHCenter
-                                    text: qsTr("Search Arch & Omarchy repos, AUR, Flathub, GitHub Releases, and the web — or install AppImages, .deb, and archives from Downloads.")
+                                    text: qsTr("Search Fedora repos, RPM Fusion, COPR, Flathub, GitHub Releases, and the web — or install native .rpm, AppImages, .deb, and archives from Downloads.")
                                     color: "#9494a6"
                                     font.pixelSize: 13
                                     wrapMode: Text.Wrap
@@ -1200,6 +1326,33 @@ ApplicationWindow {
                                                 Layout.fillWidth: true
                                                 spacing: 6
 
+                                                Rectangle {
+                                                    visible: Boolean(modelData.updateAvailable && !modelData.versionLocked)
+                                                    implicitWidth: 18
+                                                    implicitHeight: 18
+                                                    radius: Math.min(4, theme.radius)
+                                                    color: modelData.selectedForUpdate ? theme.accent : "#1f1f29"
+                                                    border.color: modelData.selectedForUpdate ? theme.accent : "#45455a"
+                                                    border.width: 1
+
+                                                    Label {
+                                                        anchors.centerIn: parent
+                                                        text: modelData.selectedForUpdate ? "✓" : ""
+                                                        color: theme.accentForeground
+                                                        font.pixelSize: 11
+                                                        font.weight: Font.Bold
+                                                    }
+
+                                                    MouseArea {
+                                                        anchors.fill: parent
+                                                        cursorShape: Qt.PointingHandCursor
+                                                        onClicked: function(mouse) {
+                                                            mouse.accepted = true
+                                                            backend.toggleAppUpdateSelected(modelData.id, !modelData.selectedForUpdate)
+                                                        }
+                                                    }
+                                                }
+
                                                 Label {
                                                     text: modelData.displayName || modelData.name
                                                     color: "#f4f4f8"
@@ -1235,6 +1388,24 @@ ApplicationWindow {
                                                         color: "#9898aa"
                                                         font.pixelSize: 11
                                                         font.family: "monospace"
+                                                    }
+                                                }
+
+                                                Rectangle {
+                                                    visible: Boolean(modelData.versionLocked)
+                                                    implicitWidth: lockBadgeLbl.implicitWidth + 10
+                                                    implicitHeight: 19
+                                                    radius: Math.min(4, theme.radius)
+                                                    color: "#382c16"
+                                                    border.color: "#7a5e28"
+                                                    border.width: 1
+                                                    Label {
+                                                        id: lockBadgeLbl
+                                                        anchors.centerIn: parent
+                                                        text: qsTr("LOCKED")
+                                                        color: "#f5cf80"
+                                                        font.pixelSize: 9
+                                                        font.weight: Font.Bold
                                                     }
                                                 }
 
@@ -1308,6 +1479,7 @@ ApplicationWindow {
                                 onSetOnlineSourceRequested: function(a) { onlineSourceDialog.openForApp(a) }
                                 onPublishAurRequested: function(a) { aurPublishDialog.openForApp(a) }
                                 onInspectPkgbuildRequested: function(a) { pkgbuildDialog.openForInstalledApp(a) }
+                                onDowngradeRequested: function(a) { downgradeDialog.openForPackage(a.packageId || a.name, a.installedVersion || "") }
                                 onOpenAurSetupRequested: { win.helpVisible = false; win.optionsVisible = true }
                                 onForgetRequested: function(a) { win.promptForget(a) }
                                 onUninstallRequested: function(a) { win.promptUninstall(a) }
@@ -1370,7 +1542,7 @@ ApplicationWindow {
                                                     anchors.fill: parent
                                                     verticalAlignment: Text.AlignVCenter
                                                     visible: searchField.text.length === 0
-                                                    text: qsTr("Search Repos, AUR, Flathub, GitHub, Web & Downloads (e.g. obsidian, owner/repo)…")
+                                                    text: qsTr("Search Fedora Repos, COPR, Flathub, GitHub, Web & Downloads (e.g. obsidian, owner/repo)…")
                                                     color: "#6e6e80"
                                                     font.pixelSize: 13
                                                     elide: Text.ElideRight
@@ -1458,8 +1630,8 @@ ApplicationWindow {
                                         model: [
                                             { key: "all", label: qsTr("All Sources") },
                                             { key: "downloads", label: qsTr("Downloads") },
-                                            { key: "repo", label: qsTr("Repos") },
-                                            { key: "aur", label: qsTr("AUR") },
+                                            { key: "repo", label: qsTr("Fedora Repos") },
+                                            { key: "copr", label: qsTr("COPR") },
                                             { key: "flatpak", label: qsTr("Flathub") },
                                             { key: "github", label: qsTr("GitHub") },
                                             { key: "web", label: qsTr("Web") }
@@ -2254,6 +2426,14 @@ ApplicationWindow {
                         }
                     }
                 }
+
+                // TAB 3: System Utilities (Repos, COPR, RPM Fusion, .rpmnew/.rpmsave, DNF History, Maintenance)
+                UtilitiesPane {
+                    onOpenDuplicateCleanerRequested: duplicateMenuDialog.open()
+                }
+
+                // TAB 4: Optional Firmware Updates (fwupd / LVFS)
+                FirmwarePane {}
             }
 
             // Collapsible Activity Log drawer
@@ -2370,9 +2550,15 @@ ApplicationWindow {
             anchors.centerIn: parent
         }
 
-        // Editable PKGBUILD preview & namcap lint dialog
+        // Editable RPM .spec preview & rpmlint dialog
         PkgbuildPreviewDialog {
             id: pkgbuildDialog
+            anchors.centerIn: parent
+        }
+
+        // Multi-version DNF package downgrade dialog
+        DowngradeDialog {
+            id: downgradeDialog
             anchors.centerIn: parent
         }
 

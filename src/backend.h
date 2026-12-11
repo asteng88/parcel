@@ -71,6 +71,22 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList duplicateMenuEntries READ duplicateMenuEntries NOTIFY duplicateMenuEntriesChanged)
     Q_PROPERTY(int duplicateMenuCount READ duplicateMenuCount NOTIFY duplicateMenuEntriesChanged)
     Q_PROPERTY(QVariantMap maintenanceInfo READ maintenanceInfo NOTIFY maintenanceInfoChanged)
+    Q_PROPERTY(QVariantList repositories READ repositories NOTIFY repositoriesChanged)
+    Q_PROPERTY(QVariantList dnfHistory READ dnfHistory NOTIFY dnfHistoryChanged)
+    Q_PROPERTY(QVariantList rpmConfigDiffs READ rpmConfigDiffs NOTIFY rpmConfigDiffsChanged)
+    Q_PROPERTY(bool fwupdAvailable READ fwupdAvailable NOTIFY firmwareChanged)
+    Q_PROPERTY(QVariantList firmwareDevices READ firmwareDevices NOTIFY firmwareChanged)
+    Q_PROPERTY(int firmwareUpdateCount READ firmwareUpdateCount NOTIFY firmwareChanged)
+    Q_PROPERTY(QString firmwareError READ firmwareError NOTIFY firmwareChanged)
+    Q_PROPERTY(QVariantList downgradeCandidates READ downgradeCandidates NOTIFY downgradeCandidatesChanged)
+    Q_PROPERTY(QStringList versionLockedPackages READ versionLockedPackages NOTIFY versionLockedChanged)
+    Q_PROPERTY(int selectedUpdateCount READ selectedUpdateCount NOTIFY installedAppsChanged)
+    Q_PROPERTY(bool skipFlatpakUpdates READ skipFlatpakUpdates WRITE setSkipFlatpakUpdates NOTIFY aurOptionsChanged)
+    Q_PROPERTY(bool skipAppImageUpdates READ skipAppImageUpdates WRITE setSkipAppImageUpdates NOTIFY aurOptionsChanged)
+    Q_PROPERTY(bool dnfBestAvailable READ dnfBestAvailable WRITE setDnfBestAvailable NOTIFY aurOptionsChanged)
+    Q_PROPERTY(bool dnfSkipBroken READ dnfSkipBroken WRITE setDnfSkipBroken NOTIFY aurOptionsChanged)
+    Q_PROPERTY(bool explicitOnlyFilter READ explicitOnlyFilter WRITE setExplicitOnlyFilter NOTIFY installedAppsChanged)
+    Q_PROPERTY(QString fedoraVersion READ fedoraVersion CONSTANT)
 
 public:
     explicit Backend(const QString &dataDir = {}, bool autoReconcile = true,
@@ -93,6 +109,7 @@ public:
     double busyProgress() const { return m_busyProgress; }
     int installedCount() const { return m_manifest.apps().size(); }
     int updateCount() const { return m_manifest.updateCount(); }
+    int selectedUpdateCount() const;
     QString lastCheckedAt() const { return m_manifest.lastCheckedAt(); }
     QString errorMessage() const { return m_errorMessage; }
     QString statusMessage() const { return m_statusMessage; }
@@ -110,6 +127,12 @@ public:
     bool autoCheckUpdates() const { return m_autoCheckUpdates; }
     bool desktopNotifications() const { return m_desktopNotifications; }
     bool defaultAddToMenu() const { return m_defaultAddToMenu; }
+    bool skipFlatpakUpdates() const { return m_skipFlatpakUpdates; }
+    bool skipAppImageUpdates() const { return m_skipAppImageUpdates; }
+    bool dnfBestAvailable() const { return m_dnfBestAvailable; }
+    bool dnfSkipBroken() const { return m_dnfSkipBroken; }
+    bool explicitOnlyFilter() const { return m_explicitOnlyFilter; }
+    QString fedoraVersion() const;
     QStringList menuCategoryChoices() const { return MenuManager::categoryChoices(); }
     bool flatpakAvailable() const;
     QVariantMap inspectedLocalInfo() const { return m_inspectedLocalInfo; }
@@ -124,8 +147,18 @@ public:
     QVariantList duplicateMenuEntries() const { return m_duplicateMenuEntries; }
     int duplicateMenuCount() const { return m_duplicateMenuEntries.size(); }
     QVariantMap maintenanceInfo() const { return m_maintenanceInfo; }
+    QVariantList repositories() const { return m_repositories; }
+    QVariantList dnfHistory() const { return m_dnfHistory; }
+    QVariantList rpmConfigDiffs() const { return m_rpmConfigDiffs; }
+    bool fwupdAvailable() const;
+    QVariantList firmwareDevices() const { return m_firmwareDevices; }
+    int firmwareUpdateCount() const;
+    QString firmwareError() const { return m_firmwareError; }
+    QVariantList downgradeCandidates() const { return m_downgradeCandidates; }
+    QStringList versionLockedPackages() const;
 
     QStringList buildYayArgs(const QString &pkgName, bool isInstall, bool useAskpass) const;
+    QStringList buildDnfArgs(const QString &action, const QStringList &targets) const;
     const Manifest &manifest() const { return m_manifest; }
 
     Q_INVOKABLE void setAurCleanBuild(bool enabled);
@@ -137,6 +170,11 @@ public:
     Q_INVOKABLE void setAutoCheckUpdates(bool enabled);
     Q_INVOKABLE void setDesktopNotifications(bool enabled);
     Q_INVOKABLE void setDefaultAddToMenu(bool enabled);
+    Q_INVOKABLE void setSkipFlatpakUpdates(bool enabled);
+    Q_INVOKABLE void setSkipAppImageUpdates(bool enabled);
+    Q_INVOKABLE void setDnfBestAvailable(bool enabled);
+    Q_INVOKABLE void setDnfSkipBroken(bool enabled);
+    Q_INVOKABLE void setExplicitOnlyFilter(bool enabled);
     Q_INVOKABLE void resetAurOptions();
 
     Q_INVOKABLE void setSourceFilter(const QString &source);
@@ -217,6 +255,34 @@ public:
                                                       bool addToMenu = true,
                                                       const QString &menuCategory = QStringLiteral("Auto (Recommended)"));
 
+    // Shelly-inspired Fedora features: selective updates, downgrade, versionlock, utilities, firmware, launch editor, RPM spec
+    Q_INVOKABLE void toggleAppUpdateSelected(const QString &id, bool selected);
+    Q_INVOKABLE void selectAllUpdates(bool selected);
+    Q_INVOKABLE void updateSelected();
+    Q_INVOKABLE void fetchDowngradeVersions(const QString &pkgName, const QString &installedVersion = {});
+    Q_INVOKABLE void downgradePackages(const QStringList &pkgSpecs);
+    Q_INVOKABLE void toggleVersionLock(const QString &pkgName, bool locked);
+    Q_INVOKABLE void refreshRepositories();
+    Q_INVOKABLE void setRepositoryEnabled(const QString &repoId, bool enabled);
+    Q_INVOKABLE void enableCoprRepo(const QString &ownerProject);
+    Q_INVOKABLE void disableCoprRepo(const QString &ownerProject);
+    Q_INVOKABLE void installRpmFusion(bool freeRepo = true, bool nonfreeRepo = true);
+    Q_INVOKABLE void refreshDnfHistory();
+    Q_INVOKABLE void undoDnfTransaction(int txId);
+    Q_INVOKABLE void refreshRpmConfigDiffs();
+    Q_INVOKABLE void repairRpmDb();
+    Q_INVOKABLE void clearStaleDnfLocks();
+    Q_INVOKABLE void cleanFlatpakUnused();
+    Q_INVOKABLE void refreshFirmware();
+    Q_INVOKABLE void refreshFirmwareMetadata();
+    Q_INVOKABLE void updateFirmware(const QString &deviceId = {});
+    Q_INVOKABLE bool saveAppLaunchOptions(const QString &id, const QString &launchEnv, const QString &launchArgs);
+    Q_INVOKABLE QString readAppSpec(const QString &id) const;
+    Q_INVOKABLE bool saveAppSpec(const QString &id, const QString &contents);
+    Q_INVOKABLE QString previewSpecForItem(const QVariantMap &item,
+                                           const QString &installMode,
+                                           const QString &menuCategory) const;
+
 signals:
     void installedAppsChanged();
     void searchResultsChanged();
@@ -239,6 +305,12 @@ signals:
     void aurAccountChanged();
     void duplicateMenuEntriesChanged();
     void maintenanceInfoChanged();
+    void repositoriesChanged();
+    void dnfHistoryChanged();
+    void rpmConfigDiffsChanged();
+    void firmwareChanged();
+    void downgradeCandidatesChanged();
+    void versionLockedChanged();
     void searchFinished();
     void updateCheckFinished();
     void operationFinished(bool ok);
@@ -259,12 +331,14 @@ private:
         QString downloadUrl;
         QString githubRepo;
         QString aurPkgbase;
+        QString coprProject;
         QString updateFeedUrl;
         QString updateSourceLabel;
         QString version;
         QString localPath;
         QString origLocalPath;
         QString pkgbuildPath;
+        QString specPath;
         QString previousPkgPath;
         QString previousVersion;
         QString maintenanceCommand;
@@ -342,6 +416,11 @@ private:
                                        const QString &displayName, const QString &version,
                                        const QString &summary, const QString &homepage,
                                        const QString &githubRepo, const QString &updateFeedUrl);
+    void executeBuildRpmAndInstall(const PendingOp &op, const QString &sourcePath,
+                                   const QString &specText, const QString &pkgName,
+                                   const QString &displayName, const QString &version,
+                                   const QString &summary, const QString &homepage,
+                                   const QString &githubRepo, const QString &updateFeedUrl);
     void executeShellScriptInstall(const PendingOp &op);
     void executeMaintenanceOperation(const PendingOp &op);
     void executeAppImageUninstall(const PendingOp &op);
@@ -358,7 +437,7 @@ private:
     AskpassServer m_askpass;
 
     QString m_sourceFilter = QStringLiteral("all");
-    QStringList m_enabledSources = {"downloads", "repo", "aur", "flatpak", "github", "web"};
+    QStringList m_enabledSources = {"downloads", "repo", "copr", "flatpak", "github", "web"};
     QString m_searchQuery;
     bool m_searching = false;
     int m_searchGeneration = 0;
@@ -366,6 +445,7 @@ private:
     QVector<SearchResult> m_downloadSearchResults;
     QVector<SearchResult> m_repoResults;
     QVector<SearchResult> m_aurResults;
+    QVector<SearchResult> m_coprResults;
     QVector<SearchResult> m_flatpakResults;
     QVector<SearchResult> m_githubResults;
     QVector<SearchResult> m_webResults;
@@ -373,6 +453,8 @@ private:
     QVector<SearchResult> m_mergedResults;
 
     QHash<QString, QString> m_systemPackages;
+    QSet<QString> m_userInstalledPackages;
+    QSet<QString> m_versionLockedSet;
     QHash<QString, FlatpakInstalledEntry> m_systemFlatpaks;
 
     bool m_checkingUpdates = false;
@@ -418,6 +500,12 @@ private:
     QString m_aurTestStatus;
     QVariantList m_duplicateMenuEntries;
     QVariantMap m_maintenanceInfo;
+    QVariantList m_repositories;
+    QVariantList m_dnfHistory;
+    QVariantList m_rpmConfigDiffs;
+    QVariantList m_firmwareDevices;
+    QString m_firmwareError;
+    QVariantList m_downgradeCandidates;
 
     bool m_aurCleanBuild = false;
     bool m_aurSkipDiff = true;
@@ -428,4 +516,9 @@ private:
     bool m_autoCheckUpdates = true;
     bool m_desktopNotifications = true;
     bool m_defaultAddToMenu = true;
+    bool m_skipFlatpakUpdates = false;
+    bool m_skipAppImageUpdates = false;
+    bool m_dnfBestAvailable = true;
+    bool m_dnfSkipBroken = false;
+    bool m_explicitOnlyFilter = false;
 };

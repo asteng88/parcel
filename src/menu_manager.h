@@ -100,6 +100,13 @@ MenuEntryResult setWaylandFlag(const QString &desktopPath,
                                const QString &userAppsDir = {},
                                bool refreshCache = true);
 
+// Updates custom environment variables (KEY=VAL ...) and extra launch arguments on a .desktop entry's Exec= line.
+MenuEntryResult setLaunchOptions(const QString &desktopPath,
+                                 const QString &envVars,
+                                 const QString &extraArgs,
+                                 const QString &userAppsDir = {},
+                                 bool refreshCache = true);
+
 void refreshDesktopCaches();
 
 bool sendDesktopToast(const QString &title,

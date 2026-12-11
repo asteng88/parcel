@@ -50,16 +50,16 @@ Rectangle {
 
             Repeater {
                 model: [
-                    { key: "1 / 2 / 3", desc: qsTr("Switch between Installed, Discover, and Downloads") },
-                    { key: "/  Ctrl+F", desc: qsTr("Search Repos, AUR, Flathub, GitHub, Web & Downloads") },
+                    { key: "1..5", desc: qsTr("Switch between Installed, Discover, Downloads, Utilities & Firmware") },
+                    { key: "/  Ctrl+F", desc: qsTr("Search Fedora Repos, COPR, Flathub, GitHub, Web & Downloads") },
                     { key: "Space", desc: qsTr("Install, scan page, update selected app, or check updates") },
                     { key: "U", desc: qsTr("Check all Parcel apps for updates") },
-                    { key: "Shift+U", desc: qsTr("Update all outdated apps") },
+                    { key: "Shift+U", desc: qsTr("Update selected outdated apps") },
                     { key: "D", desc: qsTr("Discover existing AppImages, local installs & Flatpaks") },
                     { key: "X", desc: qsTr("Uninstall selected app") },
                     { key: "J / K", desc: qsTr("Move selection down or up") },
                     { key: "L", desc: qsTr("Toggle Activity Log") },
-                    { key: "O  Ctrl+,", desc: qsTr("Toggle Parcel & AUR Options") },
+                    { key: "O  Ctrl+,", desc: qsTr("Toggle Parcel Appearance, DNF & Update Options") },
                     { key: "?", desc: qsTr("Toggle this shortcut guide") },
                     { key: "Q", desc: qsTr("Quit Parcel") }
                 ]
@@ -73,8 +73,8 @@ Rectangle {
                         implicitWidth: Math.max(76, keyLbl.implicitWidth + 16)
                         implicitHeight: 24
                         radius: Math.min(4, theme.radius)
-                        color: "#22222c"
-                        border.color: "#323240"
+                        color: theme.surfaceAlt
+                        border.color: theme.border
                         border.width: 1
                         Label {
                             id: keyLbl
@@ -90,7 +90,7 @@ Rectangle {
                     Label {
                         Layout.fillWidth: true
                         text: modelData.desc
-                        color: "#d4d4e0"
+                        color: theme.text
                         font.pixelSize: 13
                         wrapMode: Text.Wrap
                     }

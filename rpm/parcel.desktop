@@ -1,0 +1,20 @@
+[Desktop Entry]
+Type=Application
+Name=Parcel
+Name[da]=Parcel
+Name[de]=Parcel
+Name[es]=Parcel
+Name[fr]=Parcel
+Name[pt_BR]=Parcel
+Comment=Search, install, update, downgrade, and manage apps on Fedora
+Comment[da]=Søg efter, installer, opdater og administrer apps på Fedora
+Comment[de]=Apps auf Fedora suchen, installieren, aktualisieren und verwalten
+Comment[es]=Busca, instala, actualiza y administra apps en Fedora
+Comment[fr]=Rechercher, installer, mettre à jour et gérer des apps sur Fedora
+Comment[pt_BR]=Pesquise, instale, atualize e gerencie apps no Fedora
+Exec=parcel %f
+Icon=parcel
+Terminal=false
+Categories=System;Settings;PackageManager;
+MimeType=application/x-rpm;application/vnd.appimage;application/x-iso9660-appimage;application/vnd.debian.binary-package;application/zstd;application/x-zstd-compressed-tar;application/x-xz-compressed-tar;application/x-flatpak-ref;application/vnd.flatpak.ref;
+StartupWMClass=parcel

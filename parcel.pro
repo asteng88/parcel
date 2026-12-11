@@ -9,6 +9,7 @@ HEADERS += \
     src/aur_publisher.h \
     src/backend.h \
     src/cli.h \
+    src/fedora_tools.h \
     src/manifest.h \
     src/menu_manager.h \
     src/package_inspector.h \
@@ -21,6 +22,7 @@ SOURCES += \
     src/aur_publisher.cpp \
     src/backend.cpp \
     src/cli.cpp \
+    src/fedora_tools.cpp \
     src/main.cpp \
     src/manifest.cpp \
     src/menu_manager.cpp \

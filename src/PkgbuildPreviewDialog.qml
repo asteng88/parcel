@@ -21,9 +21,9 @@ Dialog {
         if (!app || !app.id)
             return
         targetId = app.id
-        titleLabel = qsTr("PKGBUILD · %1").arg(app.displayName || app.name || "")
+        titleLabel = qsTr("RPM .spec · %1").arg(app.displayName || app.name || "")
         editable = true
-        pbEditor.text = backend.readAppPkgbuild(app.id)
+        pbEditor.text = backend.readAppSpec(app.id)
         lintReport = backend.lintAppPackage(app.id)
         open()
     }
@@ -32,17 +32,17 @@ Dialog {
         if (!item)
             return
         targetId = ""
-        titleLabel = qsTr("PKGBUILD Preview · %1").arg(item.displayName || item.name || "")
+        titleLabel = qsTr("RPM .spec Preview · %1").arg(item.displayName || item.name || "")
         editable = false
-        pbEditor.text = backend.previewPkgbuildForItem(item, installMode, menuCategory)
+        pbEditor.text = backend.previewSpecForItem(item, installMode, menuCategory)
         lintReport = null
         open()
     }
 
     background: Rectangle {
         radius: theme.radius
-        color: "#16161c"
-        border.color: "#2e2e3b"
+        color: theme.surface
+        border.color: theme.border
         border.width: 1
     }
 
@@ -157,7 +157,7 @@ Dialog {
                 Label {
                     id: reLintLbl
                     anchors.centerIn: parent
-                    text: qsTr("Run Lint (namcap)")
+                    text: qsTr("Run Lint (rpmlint)")
                     color: "#d4d8ec"
                     font.pixelSize: 12
                 }
@@ -196,7 +196,7 @@ Dialog {
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     onClicked: {
-                        if (backend.saveAppPkgbuild(dialog.targetId, pbEditor.text))
+                        if (backend.saveAppSpec(dialog.targetId, pbEditor.text))
                             dialog.lintReport = backend.lintAppPackage(dialog.targetId)
                     }
                 }

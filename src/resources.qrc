@@ -3,6 +3,9 @@
         <file alias="Main.qml">Main.qml</file>
         <file alias="DetailInspectorPane.qml">DetailInspectorPane.qml</file>
         <file alias="InstalledDetailPane.qml">InstalledDetailPane.qml</file>
+        <file alias="UtilitiesPane.qml">UtilitiesPane.qml</file>
+        <file alias="FirmwarePane.qml">FirmwarePane.qml</file>
+        <file alias="DowngradeDialog.qml">DowngradeDialog.qml</file>
         <file alias="OnlineSourceDialog.qml">OnlineSourceDialog.qml</file>
         <file alias="AurPublishDialog.qml">AurPublishDialog.qml</file>
         <file alias="DuplicateMenuDialog.qml">DuplicateMenuDialog.qml</file>

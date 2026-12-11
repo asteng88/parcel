@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QHash>
+#include <QSet>
 #include <QString>
 #include <QVariantMap>
 #include <QVector>
@@ -86,6 +87,60 @@ struct LocalPackageInfo {
     QString fileName;    // basename
 };
 
+struct RepoEntry {
+    QString id;
+    QString name;
+    bool enabled = false;
+    bool isCopr = false;
+    bool isRpmFusion = false;
+
+    QVariantMap toVariantMap() const;
+};
+
+struct DnfHistoryEntry {
+    int id = 0;
+    QString commandLine;
+    QString dateTime;
+    QString actions;
+    int alteredCount = 0;
+
+    QVariantMap toVariantMap() const;
+};
+
+struct FirmwareDevice {
+    QString deviceId;
+    QString name;
+    QString vendor;
+    QString summary;
+    QString currentVersion;
+    QString latestVersion;
+    QString updateDescription;
+    QString plugin;
+    bool updatable = false;
+    bool updateAvailable = false;
+
+    QVariantMap toVariantMap() const;
+};
+
+struct ConfigDiffEntry {
+    QString configPath;
+    QString rpmFilePath;
+    QString kind; // "rpmnew" or "rpmsave"
+    QString diffText;
+
+    QVariantMap toVariantMap() const;
+};
+
+struct DowngradeCandidate {
+    QString name;
+    QString version;
+    QString arch;
+    QString repository;
+    QString nevra;
+
+    QVariantMap toVariantMap() const;
+};
+
 namespace Parsers {
 
 QString hostArch();
@@ -94,6 +149,20 @@ bool isLinuxAssetName(const QString &fileName, const QString &arch = {});
 int assetRank(const QString &kind, const QString &fileName, const QString &arch = {}, const QString &preferKind = {});
 QString extractVersionFromText(const QString &text);
 
+// Fedora DNF5/DNF4, RPM, COPR, Versionlock, History & Firmware parsers
+QVector<SearchResult> parseDnfRepoquery(const QString &output);
+QVector<SearchResult> parseDnfSearch(const QString &output);
+QVector<SearchResult> parseCoprSearchJson(const QByteArray &json, QString *error = nullptr);
+QHash<QString, QString> parseRpmInstalled(const QString &output);
+QHash<QString, QString> parseDnfCheckUpgrade(const QString &output);
+QVector<RepoEntry> parseDnfRepolist(const QString &output);
+QVector<DnfHistoryEntry> parseDnfHistoryList(const QString &output);
+QSet<QString> parseVersionlockList(const QString &output);
+QVector<DowngradeCandidate> parseDowngradeCandidates(const QString &output, const QString &installedVersion = {});
+QVector<FirmwareDevice> parseFwupdDevicesJson(const QByteArray &json, QString *error = nullptr);
+QVector<FirmwareDevice> parseFwupdUpdatesJson(const QByteArray &json, QString *error = nullptr);
+
+// Legacy Arch parsers retained for cross-distro compatibility & tests
 QVector<SearchResult> parsePacmanSearch(const QString &output);
 QVector<SearchResult> parseAurSearchJson(const QByteArray &json, QString *error = nullptr);
 QHash<QString, QString> parseAurInfoVersions(const QByteArray &json, QString *error = nullptr);
@@ -124,7 +193,7 @@ ManualOnlineSource parseManualOnlineSource(const QString &rawInput);
 QHash<QString, QString> parseCheckupdatesOutput(const QString &output);
 QHash<QString, QString> parsePacmanInstalled(const QString &output);
 
-// Compares two version strings (Arch package versions or GitHub semver tags).
+// Compares two version strings (RPM EVR, Arch versions, or GitHub semver tags).
 // Returns -1 if a < b, 0 if equal, 1 if a > b.
 int compareVersions(const QString &a, const QString &b);
 
@@ -144,20 +213,20 @@ QString desktopFileContents(const QString &slug,
                             const QString &mimeType = {},
                             const QString &extraExecFlags = {});
 
-// Parses a single line of pacman / yay / makepkg / flatpak / build output into progress (0..1) and step detail.
-OperationProgressUpdate parseOperationProgress(const QString &rawLine, bool isAur, double currentProgress = -1.0);
+// Parses a single line of dnf / rpmbuild / flatpak / fwupdmgr / pacman output into progress (0..1) and step detail.
+OperationProgressUpdate parseOperationProgress(const QString &rawLine, bool isBuild, double currentProgress = -1.0);
 
-// Formats a byte count into a human-readable string (e.g. "12.4 MB").
-QString formatByteSize(qint64 bytes);
+// Formats a byte count into a human-readable Shelly-style auto-scaled binary string (B, KiB, MiB, GiB, TiB).
+QString formatByteSize(qint64 bytes, bool showSign = false);
 
-// Recognizes local installable files (.AppImage, .pkg.tar.*, .deb, .rpm, Linux archives, .flatpakref, shell scripts).
+// Recognizes local installable files (.rpm, .AppImage, .deb, .pkg.tar.*, Linux archives, .flatpakref, shell scripts).
 LocalPackageInfo parseLocalPackageFile(const QString &filePath);
 
-// Evaluates whether a search result can install cleanly on this system and computes a best-first priority score.
+// Evaluates whether a search result can install cleanly on Fedora and computes a best-first priority score.
 void evaluateAndRankSearchResult(SearchResult &item,
                                  const QString &query,
-                                 bool hasYay,
+                                 bool hasCoprOrHelper,
                                  bool hasBsdtar,
-                                 bool hasMakepkg);
+                                 bool hasRpmbuild);
 
 } // namespace Parsers

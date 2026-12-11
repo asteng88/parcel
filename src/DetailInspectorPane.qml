@@ -5,7 +5,7 @@ import QtQuick.Layouts
 
 Rectangle {
     id: pane
-    color: "#121217"
+    color: theme.surface
 
     property var item: null
     property bool addToMenu: backend.defaultAddToMenu
@@ -21,7 +21,8 @@ Rectangle {
     function badgeLabel(it) {
         if (!it) return ""
         const k = it.kind || it.source || ""
-        if (k === "repo") return it.repository === "omarchy" ? "OMARCHY" : (it.repository ? it.repository.toUpperCase() : "REPO")
+        if (k === "repo") return it.repository ? it.repository.toUpperCase() : "FEDORA"
+        if (k === "copr") return "COPR"
         if (k === "aur") return "AUR"
         if (k === "flatpak") return "FLATPAK"
         if (k === "flatpakref") return ".FLATPAKREF"
@@ -38,28 +39,28 @@ Rectangle {
     function modeChoices(it) {
         if (!it) return []
         const k = it.kind || it.source || ""
+        if (k === "rpm") {
+            return [
+                { key: "default", label: qsTr("Install Native Fedora RPM (dnf)") },
+                { key: "rpm_local", label: qsTr("Extract Locally to ~/.local/opt (No Root)") }
+            ]
+        }
         if (k === "appimage") {
             return [
                 { key: "appimage_local", label: qsTr("Install AppImage Locally (No Root)") },
-                { key: "appimage_pkg", label: qsTr("Convert AppImage to Native Arch Package (pacman)") }
+                { key: "appimage_pkg", label: qsTr("Convert AppImage to Native Fedora RPM (rpmbuild)") }
             ]
         }
         if (k === "archive") {
             return [
                 { key: "archive_local", label: qsTr("Install Locally to ~/.local/opt (No Root)") },
-                { key: "archive_pkg", label: qsTr("Convert Archive to Native Arch Package (pacman)") }
+                { key: "archive_pkg", label: qsTr("Convert Archive to Native Fedora RPM (rpmbuild)") }
             ]
         }
         if (k === "deb") {
             return [
                 { key: "deb_local", label: qsTr("Extract Locally to ~/.local/opt (No Root)") },
-                { key: "deb_pkg", label: qsTr("Convert .deb to Native Arch Package (pacman)") }
-            ]
-        }
-        if (k === "rpm") {
-            return [
-                { key: "rpm_local", label: qsTr("Extract Locally to ~/.local/opt (No Root)") },
-                { key: "rpm_pkg", label: qsTr("Convert .rpm to Native Arch Package (pacman)") }
+                { key: "deb_pkg", label: qsTr("Convert .deb to Native Fedora RPM (rpmbuild)") }
             ]
         }
         if (k === "flatpak" || k === "flatpakref") {
@@ -78,24 +79,25 @@ Rectangle {
         const isRemote = !(it.localPath || it.filePath) && Boolean(it.downloadUrl)
         if (k === "webpage") return qsTr("Scan Page for Linux Downloads")
         if (k === "script") return qsTr("Run Installer Script…")
+        if (k === "copr") return qsTr("Enable COPR & Install")
+        if (k === "rpm") {
+            if (selectedMode === "rpm_local")
+                return isRemote ? qsTr("Download & Extract Locally") : qsTr("Extract to ~/.local/opt")
+            return isRemote ? qsTr("Download & Install RPM (dnf)") : qsTr("Install RPM via DNF")
+        }
         if (k === "appimage") {
             if (selectedMode === "appimage_pkg")
-                return isRemote ? qsTr("Download & Convert to Pacman") : qsTr("Convert AppImage to Pacman")
+                return isRemote ? qsTr("Download & Convert to RPM") : qsTr("Convert AppImage to RPM")
             return isRemote ? qsTr("Download & Install AppImage") : qsTr("Install AppImage Locally")
         }
         if (k === "archive") {
             if (selectedMode === "archive_pkg")
-                return isRemote ? qsTr("Download, Build & Install Pkg") : qsTr("Build & Install Arch Pkg")
+                return isRemote ? qsTr("Download, Build & Install RPM") : qsTr("Build & Install Fedora RPM")
             return isRemote ? qsTr("Download & Install Locally") : qsTr("Install to ~/.local/opt")
         }
         if (k === "deb") {
             if (selectedMode === "deb_pkg")
-                return isRemote ? qsTr("Download & Convert .deb") : qsTr("Convert .deb to Pacman")
-            return isRemote ? qsTr("Download & Extract Locally") : qsTr("Extract to ~/.local/opt")
-        }
-        if (k === "rpm") {
-            if (selectedMode === "rpm_pkg")
-                return isRemote ? qsTr("Download & Convert .rpm") : qsTr("Convert .rpm to Pacman")
+                return isRemote ? qsTr("Download & Convert .deb to RPM") : qsTr("Convert .deb to Fedora RPM")
             return isRemote ? qsTr("Download & Extract Locally") : qsTr("Extract to ~/.local/opt")
         }
         if (k === "flatpak" || k === "flatpakref")
@@ -104,7 +106,7 @@ Rectangle {
             return qsTr("Update")
         if (it.installedByParcel)
             return qsTr("Reinstall")
-        if (it.installedOnSystem && (it.source === "repo" || it.source === "aur"))
+        if (it.installedOnSystem && (it.source === "repo" || it.source === "copr"))
             return qsTr("Track in Parcel")
         return isRemote ? qsTr("Download & Install") : qsTr("Install")
     }

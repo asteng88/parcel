@@ -9,6 +9,7 @@ HEADERS += \
     ../src/askpass.h \
     ../src/aur_publisher.h \
     ../src/backend.h \
+    ../src/fedora_tools.h \
     ../src/manifest.h \
     ../src/menu_manager.h \
     ../src/package_inspector.h \
@@ -21,6 +22,7 @@ SOURCES += \
     ../src/askpass.cpp \
     ../src/aur_publisher.cpp \
     ../src/backend.cpp \
+    ../src/fedora_tools.cpp \
     ../src/manifest.cpp \
     ../src/menu_manager.cpp \
     ../src/package_inspector.cpp \

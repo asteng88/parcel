@@ -1,81 +1,91 @@
-# Parcel
+# Parcel for Fedora
 
 <p align="center">
   <img src="pkgbuild/icons/parcel-128.png" alt="Parcel 3D icon" width="96" height="96" />
 </p>
 
-![Parcel showing installed apps and pending updates](screenshot.png)
+Parcel for Fedora is a native C++ / Qt Quick desktop software manager and power-user CLI for **Fedora Linux** (DNF5 & DNF4, RPM, RPM Fusion, Fedora COPR, Flathub/Flatpak, GitHub Releases, the web, and `~/Downloads`), upgraded with a **Shelly-inspired** system maintenance, rollback, downgrade, firmware, and theming toolkit.
 
-Parcel is a native Omarchy & Arch Linux desktop app (C++ / Qt Quick) for searching, inspecting, converting, installing, updating, publishing, and removing Linux applications across Arch & Omarchy repositories, the AUR, Flathub (Flatpak), GitHub Releases, the web, and your local `~/Downloads` folder.
+Every app installed or discovered through Parcel is tracked in `~/.local/share/parcel/installed.json`, with automatic app launcher integration, duplicate-entry prevention & cleanup, per-app Wayland & launch-environment editing, selective batch updates, version locking, 1-click rollback, and clean uninstalls.
 
-Every app installed or discovered through Parcel is tracked in `~/.local/share/parcel/installed.json`, with automatic app launcher integration, duplicate-entry prevention & cleanup, native Wayland toggles, online update tracking (even for local downloads and archives), desktop toast notifications, rollback support, and clean uninstalls.
+## What's New in Parcel for Fedora (v0.3.0)
 
-## What it does
+### Native Fedora Core
+- **DNF5 & DNF4 + RPM backend**: Fast search (`dnf5 repoquery`), installed state reconciliation (`rpm -qa`), update checks (`dnf check-upgrade`), clean installs/upgrades/removals, and configurable DNF flags (`--best`, `--skip-broken`, `--refresh`).
+- **Fedora COPR & RPM Fusion**: Search Fedora COPR projects directly via COPR API v3, enable/disable COPR repositories in one click, and enable **RPM Fusion Free & Nonfree** straight from Utilities.
+- **Unified multi-source search**: Ranks Fedora official repos, RPM Fusion, COPR, local `.rpm`, Flathub, AppImages, GitHub Releases, and web downloads with architecture and prerequisite validation.
 
-- **Search everywhere (best options first)**: Query Arch & Omarchy repositories (`pacman`), the AUR (AUR RPC v5), Flathub (API v2 + `flatpak`), GitHub Releases (`.AppImage`, `.pkg.tar.*`, `.deb`, `.rpm`, and Linux archives), the web (DuckDuckGo + **Scan Page for Linux Downloads**), and your `~/Downloads` folder — or paste any `owner/repo` or GitHub URL directly. Results automatically rank the best native installation options first and grey out options that cannot install cleanly on your system (wrong CPU architecture, missing release assets, or missing prerequisites).
-- **Convert cross-distro packages to native Arch (`pacman`) packages**:
-  - **`.AppImage`**, **Ubuntu/Debian `.deb`**, **Fedora `.rpm`**, and **Linux Archives (`.tar.gz`, `.tar.xz`, `.tar.bz2`, `.tar.zst`, `.zip`)** can be installed locally without root (`~/.local/opt`) or **converted into native Arch `pacman` packages** via `makepkg` + `pacman -U`.
-  - **Automatic ELF dependency detection**: scans extracted binaries with `readelf -d` + `ldconfig` + `pacman -Qo` to populate real Arch `depends=()` in both `PKGBUILD` and `.PKGINFO` (excluding bundled app libraries).
-  - **Preview, edit & lint `PKGBUILD`s**: inspect generated `PKGBUILD`s before converting, edit saved `PKGBUILD`s, and run built-in + `namcap` checks.
-  - **Drag-and-drop & SHA-256 verification**: drop packages straight onto Parcel (or double-click in your file manager); automatically verifies sibling `.sha256` / `SHA256SUMS` files and blocks tampered downloads.
-  - **Arch `.pkg.tar.*`, Flatpak / `.flatpakref`, & shell scripts**: installs natively via `pacman -U`, `flatpak` (auto-installing `flatpak` and adding Flathub if needed), or with safety confirmation for shell installers.
-- **Built-in AUR Publishing & Account Auto-Setup**:
-  - One-click **Auto-Setup New AUR Account** in Options (`O` / `Ctrl+,`) generates a dedicated Ed25519 SSH key, configures `~/.ssh/config`, saves a portable `0600` credentials backup (exportable & re-importable on future machines), copies your public key, and opens `aur.archlinux.org/register`.
-  - Publish verified converted packages directly to the AUR (with `# Maintainer:` header, real `sha256sums`, and `.SRCINFO`) and **Bump & Republish** on future updates.
-- **App launcher hygiene & Hyprland/Omarchy polish**:
-  - Infers or lets you choose the FreeDesktop XDG Main Category, refreshes desktop/icon caches, **automatically prevents duplicate `.desktop` entries**, and includes a **Clean Duplicates** review dialog for broken or duplicate launchers.
-  - Per-app **Force native Wayland (`--ozone-platform-hint=auto`)** toggle for crisp HiDPI rendering on Hyprland.
-  - Post-install cleanup prompt when a newer version doesn't overwrite an older install (uninstalls old app, menu entry, and old download).
-- **Updates, Rollback & System Maintenance**:
-  - Checks repo packages (`checkupdates`), AUR packages, Flatpaks, GitHub Releases, and custom online sources (`latest-linux.yml`, GitHub, AUR, download pages), with desktop toast notifications (`notify-send`).
-  - Saves the previous built `.pkg.tar.zst` for **1-click Roll Back** on converted packages.
-  - Built-in **Arch & Omarchy Maintenance** card in Options: remove orphaned packages, prune `pacman`/`yay` caches (`paccache -rk2`), and create pre-upgrade **Snapper** snapshots.
-- **Omarchy native**: Follows your Omarchy theme accent, Hyprland corner rounding, and Omarchy language setting live.
+### Shelly-Inspired Power-User Upgrades
+1. **System Utilities Toolbox** (`4` tab):
+   - **Repositories**: Toggle any DNF repository enabled/disabled, enable/remove COPR repos, and 1-click install RPM Fusion Free/Nonfree.
+   - **Config Diffs (`.rpmnew` / `.rpmsave`)**: Scans `/etc` for RPM package config diffs with an inline unified `diff -u` viewer.
+   - **DNF Transaction History & 1-Click Undo**: Inspect recent DNF transactions and undo any transaction safely.
+   - **System Maintenance**: Rebuild RPM DB (`rpm --rebuilddb`), detect & clear stale DNF locks, remove orphan packages (`dnf autoremove`), prune DNF caches (`dnf clean packages`), remove unused Flatpak runtimes, and clean duplicate/broken desktop launchers.
+2. **Optional Firmware Updates (`fwupd` / LVFS)** (`5` tab):
+   - Lists firmware-capable devices and pending LVFS updates when `fwupd` is installed, with 1-click metadata refresh and update — gracefully optional if `fwupd` is absent.
+3. **Selective Batch Updates, Downgrade & Versionlock**:
+   - Checkboxes on every outdated app + **Select All / None** and **Update Selected (N)**.
+   - Exclude Flatpak or AppImage sources during combined upgrades (`--no-flatpak`, `--no-appimage`).
+   - **Multi-version DNF Downgrade** dialog listing older versions available in enabled Fedora repositories.
+   - **DNF Versionlock** toggle to pin any RPM package (`LOCKED` badge) so upgrades won't overwrite it.
+4. **Cross-Distro → Native `.rpm` Converter**:
+   - Convert **`.AppImage`**, **Debian/Ubuntu `.deb`**, and **Linux archives (`.tar.*`, `.zip`)** into native Fedora `.rpm` packages via editable `.spec` + `rpmbuild -bb`, with automatic ELF dependency detection (`readelf` + `rpm -qf` on `/usr/lib64`), built-in + `rpmlint` linting, and 1-click rollback.
+5. **Theme Engine, Launch Options & Expanded CLI**:
+   - **Freedesktop Portal (`org.freedesktop.portal.Settings`)** automatic dark/light detection + 6 curated palettes (*Fedora Dark*, *Fedora Light*, *Tokyo Night*, *Catppuccin Mocha*, *Nord*, *Dracula*) and live corner radius picker.
+   - Per-app **Launch Environment Variables & Extra Arguments** editor (e.g., `MOZ_ENABLE_WAYLAND=1`, `--ozone-platform-hint=auto`) and **Explicit Only** installed filter.
 
-## Install from Release
-
-Download the latest `parcel-*-x86_64.pkg.tar.zst` from [GitHub Releases](https://github.com/asteng88/parcel/releases) and install with `pacman`:
-
-```sh
-sudo pacman -U parcel-0.2.0-1-x86_64.pkg.tar.zst
-```
-
-## Keyboard shortcuts
+## Keyboard Shortcuts
 
 | Key | Action |
 | --- | --- |
-| `1` / `2` / `3` | Switch between Installed, Discover, and Downloads |
+| `1` / `2` / `3` / `4` / `5` | Switch between Installed, Discover, Downloads, Utilities, and Firmware |
 | `/` or `Ctrl+F` / `Ctrl+K` | Jump to search |
 | `Space` | Install, scan page, update selected app, or check updates |
 | `U` | Check all Parcel apps for updates |
-| `Shift+U` | Update all outdated apps |
+| `Shift+U` | Update selected (or all) outdated apps |
 | `D` | Discover existing AppImages, local installs & Flatpaks |
 | `X` | Uninstall selected app |
 | `J` / `K` | Move selection down / up |
 | `L` | Toggle the Activity Log drawer |
-| `O` or `Ctrl+,` | Toggle Parcel & AUR Options |
+| `O` or `Ctrl+,` | Toggle Theme, DNF & Parcel Options |
 | `?` | Toggle keyboard shortcuts overlay |
 | `Esc` | Close overlay, blur search, or close Activity Log |
 | `Q` or `Ctrl+Q` | Quit Parcel (asks first if busy) |
 
 ## CLI
 
-Parcel also works without a display for scripts and agents:
+Parcel ships a full headless CLI for scripts, dotfiles, and agents (supports `--json` across commands):
 
 ```sh
-parcel list --json
-parcel discover --json
-parcel downloads --json
+parcel list --explicit --json
 parcel search ripgrep --source all --json
 parcel check-updates --json
-parcel install ~/Downloads/my-app.AppImage
-parcel skill install
-parcel open
+parcel upgrade --no-flatpak
+parcel downgrade firefox --list-options
+parcel versionlock list
+parcel versionlock add firefox
+parcel repo list --json
+parcel repo enable-copr atim/starship
+parcel history list --json
+parcel history undo 42
+parcel config-diffs --json
+parcel firmware list --json
+parcel cleanup orphans
+parcel install ~/Downloads/my-app.rpm
 ```
 
-## Build, test, and install
+## Build, Test, and Install on Fedora
 
+### One-command native Fedora build & install
 ```sh
+./install-fedora-parcel.sh
+```
+
+### Manual build, test, and RPM packaging
+```sh
+sudo dnf install -y gcc-c++ make qt6-qtbase-devel qt6-qtdeclarative-devel \
+    qt6-qtwayland rpm-build rpmlint desktop-file-utils libarchive binutils
+
 ./bin/build
 ./bin/test
 ./bin/install

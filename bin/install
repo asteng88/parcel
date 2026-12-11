@@ -2,6 +2,21 @@
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
-"$ROOT/bin/build"
-cd "$ROOT/pkgbuild"
-exec makepkg -fsi "$@"
+VERSION="$(sed -n 's/^Version:[[:space:]]*//p' "$ROOT/rpm/parcel.spec" | head -n1)"
+TOPDIR="$ROOT/build/rpmbuild"
+
+mkdir -p "$TOPDIR/BUILD" "$TOPDIR/RPMS" "$TOPDIR/SOURCES" "$TOPDIR/SPECS" "$TOPDIR/SRPMS"
+tar --exclude='.git' --exclude='build' -czf "$TOPDIR/SOURCES/parcel-${VERSION}.tar.gz" \
+    --transform "s,^\.,parcel-${VERSION}," -C "$ROOT" .
+
+rpmbuild --define "_topdir $TOPDIR" -bb "$ROOT/rpm/parcel.spec"
+
+RPM_FILE="$(find "$TOPDIR/RPMS" -name "parcel-${VERSION}-*.rpm" ! -name "*debug*" | head -n1)"
+if [ -z "$RPM_FILE" ]; then
+    echo "Error: built RPM package not found under $TOPDIR/RPMS" >&2
+    exit 1
+fi
+
+echo "Built native Fedora RPM: $RPM_FILE"
+DNF="$(command -v dnf5 || command -v dnf)"
+exec sudo "$DNF" install -y "$@" "$RPM_FILE"

@@ -5,7 +5,7 @@ import QtQuick.Layouts
 
 Rectangle {
     id: pane
-    color: "#121217"
+    color: theme.surface
 
     property var app: null
     property string selectedCategory: "Auto (Recommended)"
@@ -13,15 +13,16 @@ Rectangle {
     signal setOnlineSourceRequested(var app)
     signal publishAurRequested(var app)
     signal inspectPkgbuildRequested(var app)
+    signal downgradeRequested(var app)
     signal openAurSetupRequested()
     signal forgetRequested(var app)
     signal uninstallRequested(var app)
 
     function isNativeManaged(a) {
         if (!a) return true
-        return (a.source === "repo" && a.installMode !== "archive_pkg" && a.installMode !== "deb_pkg" &&
+        return ((a.source === "repo" || a.source === "copr") &&
+                a.installMode !== "archive_pkg" && a.installMode !== "deb_pkg" &&
                 a.installMode !== "rpm_pkg" && a.installMode !== "appimage_pkg")
-               || a.source === "aur"
                || a.source === "flatpak"
                || a.kind === "flatpak"
     }
@@ -447,12 +448,12 @@ Rectangle {
                                                        (pane.app.kind === "appimage" || pane.app.kind === "deb" ||
                                                         pane.app.kind === "rpm" || pane.app.kind === "archive") &&
                                                        (pane.app.localPath || pane.app.binaryPath))
-                visible: hasVerifiedPkgbuild || canConvertLocal
+                visible: Boolean(pane.app && (pane.app.source === "repo" || pane.app.source === "copr" || pane.app.specPath || pane.app.previousPkgPath))
                 Layout.fillWidth: true
                 implicitHeight: pkgShareCol.implicitHeight + 20
                 radius: theme.radius
-                color: "#161a1d"
-                border.color: "#28333a"
+                color: theme.card
+                border.color: theme.border
                 border.width: 1
 
                 ColumnLayout {
@@ -462,135 +463,50 @@ Rectangle {
                     spacing: 8
 
                     Label {
-                        text: pkgShareCard.hasVerifiedPkgbuild
-                              ? qsTr("Verified Native Pacman Package · Share to AUR")
-                              : qsTr("Convert to Native Arch Package (pacman)")
-                        color: "#dce6ee"
+                        text: (pane.app && pane.app.specPath)
+                              ? qsTr("Converted Fedora RPM · Spec & Rollback")
+                              : qsTr("Fedora RPM Package Controls")
+                        color: theme.text
                         font.pixelSize: 12
                         font.weight: Font.DemiBold
                         wrapMode: Text.Wrap
                     }
 
-                    Label {
-                        Layout.fillWidth: true
-                        color: "#92a2b2"
-                        font.pixelSize: 11
-                        wrapMode: Text.Wrap
-                        text: pkgShareCard.hasVerifiedPkgbuild
-                              ? qsTr("Installed and verified in pacman. Export a ready-to-publish PKGBUILD + .SRCINFO for the AUR so all Arch & Omarchy users can install it (official core/extra repos require Arch Maintainer approval).")
-                              : qsTr("Repackage this locally installed %1 into a native pacman package managed by Arch/Omarchy.").arg((pane.app ? (pane.app.kind || "") : "").toUpperCase())
-                    }
-
+                    // Downgrade & Versionlock (Shelly-inspired)
                     RowLayout {
-                        visible: pkgShareCard.hasVerifiedPkgbuild
+                        visible: Boolean(pane.app && (pane.app.source === "repo" || pane.app.source === "copr") && !pane.app.missingFromSystem)
                         Layout.fillWidth: true
                         spacing: 8
 
-                        Rectangle {
-                            property bool needsBump: Boolean(pane.app && pane.app.aurPublishedPkg &&
-                                                             pane.app.aurPublishedVersion &&
-                                                             pane.app.installedVersion !== pane.app.aurPublishedVersion)
+                        Button {
                             Layout.fillWidth: true
-                            implicitHeight: 32
-                            radius: theme.radius
-                            color: backend.busy ? "#2a2a32" : theme.accent
-                            opacity: aurPubMouse.containsMouse && !backend.busy ? 0.9 : 1.0
-
-                            Label {
-                                anchors.centerIn: parent
-                                text: {
-                                    if (!backend.aurAccountReady)
-                                        return qsTr("Setup & Publish to AUR…")
-                                    if (parent.needsBump)
-                                        return qsTr("Bump & Republish %1 to AUR").arg(pane.app.installedVersion || "")
-                                    return qsTr("Publish to AUR…")
-                                }
-                                color: backend.busy ? "#8a8a98" : theme.accentForeground
-                                font.pixelSize: 12
-                                font.weight: Font.DemiBold
-                            }
-
-                            MouseArea {
-                                id: aurPubMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                enabled: !backend.busy && Boolean(pane.app)
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: {
-                                    if (!backend.aurAccountReady)
-                                        pane.openAurSetupRequested()
-                                    else
-                                        pane.publishAurRequested(pane.app)
-                                }
-                            }
+                            text: qsTr("Downgrade…")
+                            enabled: !backend.busy
+                            onClicked: pane.downgradeRequested(pane.app)
                         }
 
-                        Rectangle {
-                            implicitWidth: lintPbLbl.implicitWidth + 14
-                            implicitHeight: 32
-                            radius: theme.radius
-                            color: lintPbMouse.containsMouse ? "#282834" : "#1e1e27"
-                            border.color: "#323242"
-                            border.width: 1
-
-                            Label {
-                                id: lintPbLbl
-                                anchors.centerIn: parent
-                                text: qsTr("Inspect / Lint")
-                                color: "#d4d8ec"
-                                font.pixelSize: 12
-                            }
-
-                            MouseArea {
-                                id: lintPbMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: pane.inspectPkgbuildRequested(pane.app)
-                            }
-                        }
-
-                        Rectangle {
-                            implicitWidth: openPbLbl.implicitWidth + 14
-                            implicitHeight: 32
-                            radius: theme.radius
-                            color: openPbMouse.containsMouse ? "#282834" : "#1e1e27"
-                            border.color: "#323242"
-                            border.width: 1
-
-                            Label {
-                                id: openPbLbl
-                                anchors.centerIn: parent
-                                text: pane.lastAurExportDir ? qsTr("Folder") : qsTr("Export")
-                                color: "#c8d0dc"
-                                font.pixelSize: 12
-                            }
-
-                            MouseArea {
-                                id: openPbMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                enabled: !backend.busy && Boolean(pane.app)
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: {
-                                    if (pane.lastAurExportDir) {
-                                        backend.openLocalFolder(pane.lastAurExportDir)
-                                    } else {
-                                        const res = backend.exportToAurPackage(pane.app.id)
-                                        if (res && res.ok && res.exportDir)
-                                            pane.lastAurExportDir = res.exportDir
-                                    }
-                                }
+                        Button {
+                            Layout.fillWidth: true
+                            text: (pane.app && pane.app.versionLocked) ? qsTr("Unlock Version") : qsTr("Lock Version")
+                            enabled: !backend.busy
+                            onClicked: {
+                                if (!pane.app) return
+                                backend.toggleVersionLock(pane.app.packageId || pane.app.name, !pane.app.versionLocked)
                             }
                         }
                     }
 
-                    Label {
-                        visible: Boolean(pane.app && pane.app.aurPublishedPkg)
+                    RowLayout {
+                        visible: Boolean(pane.app && (pane.app.specPath || pane.app.pkgbuildPath))
                         Layout.fillWidth: true
-                        text: qsTr("Published on AUR: %1 (%2)").arg(pane.app ? (pane.app.aurPublishedPkg || "") : "").arg(pane.app ? (pane.app.aurPublishedVersion || "") : "")
-                        color: "#88c4a0"
-                        font.pixelSize: 11
+                        spacing: 8
+
+                        Button {
+                            Layout.fillWidth: true
+                            text: qsTr("Inspect / Lint .spec")
+                            enabled: !backend.busy
+                            onClicked: pane.inspectPkgbuildRequested(pane.app)
+                        }
                     }
 
                     Rectangle {
@@ -598,14 +514,14 @@ Rectangle {
                         Layout.fillWidth: true
                         implicitHeight: 30
                         radius: theme.radius
-                        color: rbMouse.containsMouse && !backend.busy ? "#32281c" : "#221d16"
-                        border.color: "#52412a"
+                        color: theme.surfaceAlt
+                        border.color: theme.warning
                         border.width: 1
 
                         Label {
                             anchors.centerIn: parent
                             text: qsTr("Roll Back to Previous Version (%1)").arg(pane.app && pane.app.previousVersion ? pane.app.previousVersion : qsTr("saved"))
-                            color: "#e6c88a"
+                            color: theme.warning
                             font.pixelSize: 11
                             font.weight: Font.Medium
                         }
@@ -619,42 +535,55 @@ Rectangle {
                             onClicked: backend.rollbackApp(pane.app.id)
                         }
                     }
+                }
+            }
+
+            // Shelly-inspired AppImage / Local App Launch Environment & Arguments Editor
+            Rectangle {
+                visible: Boolean(pane.app && (pane.app.kind === "appimage" || pane.app.source === "local" || pane.app.source === "github") && pane.app.inMenu)
+                Layout.fillWidth: true
+                implicitHeight: launchOptCol.implicitHeight + 20
+                radius: theme.radius
+                color: theme.card
+                border.color: theme.border
+                border.width: 1
+
+                ColumnLayout {
+                    id: launchOptCol
+                    anchors.fill: parent
+                    anchors.margins: 10
+                    spacing: 6
 
                     Label {
-                        visible: pane.lastAurExportDir.length > 0
-                        Layout.fillWidth: true
-                        text: qsTr("Exported to: %1").arg(pane.lastAurExportDir)
-                        color: "#8ce09b"
-                        font.pixelSize: 11
-                        font.family: "monospace"
-                        wrapMode: Text.WrapAnywhere
+                        text: qsTr("Launch Environment & Arguments")
+                        color: theme.text
+                        font.pixelSize: 12
+                        font.weight: Font.DemiBold
                     }
 
-                    Rectangle {
-                        visible: pkgShareCard.canConvertLocal
+                    TextField {
+                        id: launchEnvField
                         Layout.fillWidth: true
-                        implicitHeight: 32
-                        radius: theme.radius
-                        color: convPkgMouse.containsMouse && !backend.busy ? "#26363f" : "#1d2930"
-                        border.color: "#364c58"
-                        border.width: 1
+                        placeholderText: qsTr("Env vars (e.g. GDK_BACKEND=wayland)")
+                        font.family: "monospace"
+                        font.pixelSize: 11
+                        text: pane.app ? (pane.app.launchEnv || "") : ""
+                    }
 
-                        Label {
-                            anchors.centerIn: parent
-                            text: qsTr("Convert & Install via pacman")
-                            color: "#e4eef6"
-                            font.pixelSize: 12
-                            font.weight: Font.Medium
-                        }
+                    TextField {
+                        id: launchArgsField
+                        Layout.fillWidth: true
+                        placeholderText: qsTr("Extra CLI flags (e.g. --enable-features=UseOzonePlatform)")
+                        font.family: "monospace"
+                        font.pixelSize: 11
+                        text: pane.app ? (pane.app.launchArgs || "") : ""
+                    }
 
-                        MouseArea {
-                            id: convPkgMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            enabled: !backend.busy && Boolean(pane.app)
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: backend.convertInstalledToPacman(pane.app.id)
-                        }
+                    Button {
+                        Layout.fillWidth: true
+                        text: qsTr("Save Launch Options")
+                        enabled: !backend.busy && Boolean(pane.app)
+                        onClicked: backend.saveAppLaunchOptions(pane.app.id, launchEnvField.text, launchArgsField.text)
                     }
                 }
             }

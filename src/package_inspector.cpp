@@ -2082,6 +2082,8 @@ ElfDependencyReport detectElfDependencies(const QString &rootDir) {
         const QString p = sonameToPath.value(lib);
         if (!p.isEmpty() && QFileInfo::exists(p)) {
             resolvedPaths.append(p);
+        } else if (QFileInfo::exists("/usr/lib64/" + lib)) {
+            resolvedPaths.append("/usr/lib64/" + lib);
         } else if (QFileInfo::exists("/usr/lib/" + lib)) {
             resolvedPaths.append("/usr/lib/" + lib);
         } else {
@@ -2090,9 +2092,31 @@ ElfDependencyReport detectElfDependencies(const QString &rootDir) {
     }
     report.missingLibraries.sort();
 
-    // Map resolved system library paths -> Arch packages via pacman -Qoq.
+    // Map resolved system library paths -> native packages via rpm -qf (Fedora) or pacman -Qoq (fallback).
+    const QString rpm = QStandardPaths::findExecutable("rpm");
     const QString pacman = QStandardPaths::findExecutable("pacman");
-    if (!pacman.isEmpty() && !resolvedPaths.isEmpty()) {
+    if (!rpm.isEmpty() && !resolvedPaths.isEmpty()) {
+        QSet<QString> pkgSet;
+        for (int offset = 0; offset < resolvedPaths.size(); offset += 40) {
+            QStringList args = {"-qf", "--qf", "%{NAME}\n"};
+            const int end = std::min<int>(resolvedPaths.size(), offset + 40);
+            for (int i = offset; i < end; ++i)
+                args.append(resolvedPaths[i]);
+            QProcess rProc;
+            rProc.start(rpm, args);
+            if (!rProc.waitForFinished(10000)) {
+                rProc.kill();
+                continue;
+            }
+            for (const QString &pkg : QString::fromUtf8(rProc.readAllStandardOutput()).split('\n', Qt::SkipEmptyParts)) {
+                const QString trimmed = pkg.trimmed();
+                if (!trimmed.isEmpty() && !trimmed.contains(' ') && !trimmed.startsWith("file "))
+                    pkgSet.insert(trimmed);
+            }
+        }
+        report.archDepends = QStringList(pkgSet.cbegin(), pkgSet.cend());
+        report.archDepends.sort();
+    } else if (!pacman.isEmpty() && !resolvedPaths.isEmpty()) {
         QSet<QString> pkgSet;
         for (int offset = 0; offset < resolvedPaths.size(); offset += 40) {
             QStringList args = {"-Qoq"};
@@ -2116,6 +2140,318 @@ ElfDependencyReport detectElfDependencies(const QString &rootDir) {
     }
 
     return report;
+}
+
+QString generateRpmSpecFromArchive(const QString &archiveFilename,
+                                   const ArchiveMetadata &meta,
+                                   const QString &menuCategory,
+                                   const QString &sourceUrl) {
+    Q_UNUSED(sourceUrl);
+    const QString safeSlug = Parsers::sanitizeSlug(meta.slug.isEmpty() ? meta.appName : meta.slug);
+    const QString safeVer = sanitizePkgVer(meta.version.isEmpty() ? QStringLiteral("1.0.0") : meta.version);
+    QString safeSummary = meta.summary.isEmpty() ? (meta.appName + " (packaged by Parcel)") : meta.summary;
+    safeSummary.replace('\n', ' ').replace('%', "%%");
+    const QString resolvedCat = MenuManager::inferMenuCategory(meta.appName, meta.summary, {}, menuCategory);
+
+    const QString binTarget = meta.cliExecutable.isEmpty() ? meta.mainExecutable : meta.cliExecutable;
+    const QString execDesktop = meta.mainExecutable.isEmpty()
+                                    ? QString("/usr/bin/%1").arg(safeSlug)
+                                    : QString("/opt/%1/%2").arg(safeSlug, meta.mainExecutable);
+
+    QString extractCmd = QString("bsdtar -xf \"%1\" -C \"%{_builddir}/extracted\"").arg("%{SOURCE0}");
+    QString copySnippet = meta.topDir.isEmpty()
+                              ? QString("cp -a \"%{_builddir}/extracted/.\" \"%{buildroot}/opt/%1/\"\n").arg(safeSlug)
+                              : QString("cp -a \"%{_builddir}/extracted/%2/.\" \"%{buildroot}/opt/%1/\"\n").arg(safeSlug, meta.topDir);
+
+    QString chmodLines;
+    if (!meta.mainExecutable.isEmpty())
+        chmodLines += QString("chmod 0755 \"%{buildroot}/opt/%1/%2\"\n").arg(safeSlug, meta.mainExecutable);
+    if (!meta.cliExecutable.isEmpty() && meta.cliExecutable != meta.mainExecutable)
+        chmodLines += QString("chmod 0755 \"%{buildroot}/opt/%1/%2\"\n").arg(safeSlug, meta.cliExecutable);
+    if (meta.hasChromeSandbox && !meta.chromeSandboxRelpath.isEmpty())
+        chmodLines += QString("chmod 4755 \"%{buildroot}/opt/%1/%2\"\n").arg(safeSlug, meta.chromeSandboxRelpath);
+
+    QString symlinkSnippet;
+    if (!binTarget.isEmpty()) {
+        symlinkSnippet = QString("mkdir -p \"%{buildroot}/usr/bin\"\n"
+                                 "ln -sf \"/opt/%1/%2\" \"%{buildroot}/usr/bin/%1\"\n")
+                             .arg(safeSlug, binTarget);
+    }
+
+    QString iconSnippet;
+    QString iconName = QStringLiteral("parcel");
+    QString iconFilesLine;
+    if (!meta.iconRelpath.isEmpty()) {
+        iconName = safeSlug;
+        if (meta.iconRelpath.endsWith(".svg", Qt::CaseInsensitive)) {
+            iconSnippet = QString("install -Dm644 \"%{buildroot}/opt/%1/%2\" \"%{buildroot}/usr/share/icons/hicolor/scalable/apps/%1.svg\"\n")
+                              .arg(safeSlug, meta.iconRelpath);
+            iconFilesLine = QString("/usr/share/icons/hicolor/scalable/apps/%1.svg\n").arg(safeSlug);
+        } else {
+            iconSnippet = QString("install -Dm644 \"%{buildroot}/opt/%1/%2\" \"%{buildroot}/usr/share/icons/hicolor/512x512/apps/%1.png\"\n")
+                              .arg(safeSlug, meta.iconRelpath);
+            iconFilesLine = QString("/usr/share/icons/hicolor/512x512/apps/%1.png\n").arg(safeSlug);
+        }
+    }
+
+    const QString mimeLine = meta.urlScheme.isEmpty() ? QString() : ("MimeType=x-scheme-handler/" + meta.urlScheme + ";\n");
+    const QString urlLine = meta.homepageUrl.isEmpty() ? QString() : ("URL:            " + meta.homepageUrl + "\n");
+    const QString binFileLine = binTarget.isEmpty() ? QString() : QString("/usr/bin/%1\n").arg(safeSlug);
+
+    return QString(
+               "%global debug_package %{nil}\n"
+               "%global __strip /bin/true\n"
+               "%global _build_id_links none\n\n"
+               "Name:           %1\n"
+               "Version:        %2\n"
+               "Release:        1%{?dist}\n"
+               "Summary:        %3\n"
+               "License:        LicenseRef-Proprietary\n"
+               "%4"
+               "Source0:        %5\n"
+               "AutoReqProv:    no\n\n"
+               "%description\n"
+               "%3\n\n"
+               "%install\n"
+               "rm -rf \"%{_builddir}/extracted\"\n"
+               "mkdir -p \"%{_builddir}/extracted\" \"%{buildroot}/opt/%1\" \"%{buildroot}/usr/share/applications\"\n"
+               "%6\n"
+               "%7%8%9%10"
+               "cat > \"%{buildroot}/usr/share/applications/%1.desktop\" <<'EOF'\n"
+               "[Desktop Entry]\n"
+               "Name=%11\n"
+               "Comment=%12\n"
+               "Exec=\"%13\" %%U\n"
+               "Icon=%14\n"
+               "Type=Application\n"
+               "Terminal=false\n"
+               "StartupNotify=true\n"
+               "StartupWMClass=%15\n"
+               "Categories=%16;\n"
+               "%17EOF\n"
+               "chmod 0644 \"%{buildroot}/usr/share/applications/%1.desktop\"\n\n"
+               "%files\n"
+               "/opt/%1\n"
+               "%18/usr/share/applications/%1.desktop\n"
+               "%19")
+        .arg(safeSlug, safeVer, safeSummary, urlLine, archiveFilename, extractCmd, copySnippet, chmodLines, symlinkSnippet)
+        .arg(iconSnippet, meta.appName, meta.summary.isEmpty() ? meta.appName : meta.summary, execDesktop, iconName,
+             meta.desktopName.isEmpty() ? safeSlug : meta.desktopName, resolvedCat, mimeLine, binFileLine, iconFilesLine);
+}
+
+QString generateRpmSpecFromDeb(const QString &debFilename,
+                               const DebMetadata &meta,
+                               const QString &sourceUrl) {
+    Q_UNUSED(sourceUrl);
+    const QString safeSlug = Parsers::sanitizeSlug(meta.slug.isEmpty() ? meta.packageName : meta.slug);
+    const QString safeVer = sanitizePkgVer(meta.version.isEmpty() ? QStringLiteral("1.0.0") : meta.version);
+    QString safeSummary = meta.summary.isEmpty() ? (safeSlug + " (converted from .deb by Parcel)") : meta.summary;
+    safeSummary.replace('\n', ' ').replace('%', "%%");
+    const QString urlLine = meta.homepage.isEmpty() ? QString() : ("URL:            " + meta.homepage + "\n");
+
+    QString sandboxFix;
+    for (const QString &sp : meta.chromeSandboxPaths)
+        sandboxFix += QString("[ -f \"%{buildroot}%1\" ] && chmod 4755 \"%{buildroot}%1\"\n").arg(sp);
+
+    return QString(
+               "%global debug_package %{nil}\n"
+               "%global __strip /bin/true\n"
+               "%global _build_id_links none\n\n"
+               "Name:           %1\n"
+               "Version:        %2\n"
+               "Release:        1%{?dist}\n"
+               "Summary:        %3\n"
+               "License:        LicenseRef-Proprietary\n"
+               "%4"
+               "Source0:        %5\n"
+               "AutoReqProv:    no\n\n"
+               "%description\n"
+               "%3\n\n"
+               "%install\n"
+               "rm -rf \"%{_builddir}/debextract\"\n"
+               "mkdir -p \"%{_builddir}/debextract\" \"%{buildroot}\"\n"
+               "bsdtar -xf \"%{SOURCE0}\" -C \"%{_builddir}/debextract\"\n"
+               "bsdtar -xf \"%{_builddir}/debextract\"/data.tar.* -C \"%{buildroot}\"\n"
+               "rm -rf \"%{buildroot}/usr/lib/.build-id\"\n"
+               "%6"
+               "find \"%{buildroot}\" -mindepth 1 \\( -type f -o -type l \\) | sed \"s|^%{buildroot}||\" > \"%{_builddir}/files.list\"\n\n"
+               "%files -f %{_builddir}/files.list\n")
+        .arg(safeSlug, safeVer, safeSummary, urlLine, debFilename, sandboxFix);
+}
+
+QString generateRpmSpecFromAppImage(const QString &appImageFilename,
+                                    const QString &slug,
+                                    const QString &displayName,
+                                    const QString &version,
+                                    const QString &summary,
+                                    const QString &homepage,
+                                    const QString &menuCategory,
+                                    const QString &sourceUrl) {
+    Q_UNUSED(sourceUrl);
+    const QString safeSlug = Parsers::sanitizeSlug(slug);
+    const QString safeVer = sanitizePkgVer(version.isEmpty() ? QStringLiteral("1.0.0") : version);
+    const QString title = displayName.isEmpty() ? safeSlug : displayName;
+    QString safeSummary = summary.isEmpty() ? (title + " (packaged from AppImage)") : summary;
+    safeSummary.replace('\n', ' ').replace('%', "%%");
+    const QString resolvedCat = MenuManager::inferMenuCategory(title, summary, {}, menuCategory);
+    const QString urlLine = homepage.isEmpty() ? QString() : ("URL:            " + homepage + "\n");
+
+    return QString(
+               "%global debug_package %{nil}\n"
+               "%global __strip /bin/true\n"
+               "%global _build_id_links none\n\n"
+               "Name:           %1\n"
+               "Version:        %2\n"
+               "Release:        1%{?dist}\n"
+               "Summary:        %3\n"
+               "License:        LicenseRef-Proprietary\n"
+               "%4"
+               "Source0:        %5\n"
+               "AutoReqProv:    no\n\n"
+               "%description\n"
+               "%3\n\n"
+               "%install\n"
+               "mkdir -p \"%{buildroot}/opt/%1\" \"%{buildroot}/usr/bin\" \"%{buildroot}/usr/share/applications\"\n"
+               "cp \"%{SOURCE0}\" \"%{_builddir}/%5\"\n"
+               "chmod +x \"%{_builddir}/%5\"\n"
+               "_icon='parcel'\n"
+               "_exec='/opt/%1/%5'\n"
+               "_tmp=$(mktemp -d)\n"
+               "if (cd \"$_tmp\" && \"%{_builddir}/%5\" --appimage-extract >/dev/null 2>&1) && [ -d \"$_tmp/squashfs-root\" ]; then\n"
+               "  cp -a \"$_tmp/squashfs-root/.\" \"%{buildroot}/opt/%1/\"\n"
+               "  chmod -R a+rX \"%{buildroot}/opt/%1\"\n"
+               "  find \"%{buildroot}/opt/%1\" -name chrome-sandbox -type f -exec chmod 4755 {} +\n"
+               "  if [ -x \"%{buildroot}/opt/%1/AppRun\" ]; then\n"
+               "    _exec='/opt/%1/AppRun'\n"
+               "  else\n"
+               "    install -Dm755 \"%{_builddir}/%5\" \"%{buildroot}/opt/%1/%5\"\n"
+               "  fi\n"
+               "  _svg=$(ls -S \"$_tmp\"/squashfs-root/*.svg 2>/dev/null | head -n1)\n"
+               "  _png=$(ls -S \"$_tmp\"/squashfs-root/*.png 2>/dev/null | head -n1)\n"
+               "  if [ -n \"$_svg\" ]; then\n"
+               "    install -Dm644 \"$_svg\" \"%{buildroot}/usr/share/icons/hicolor/scalable/apps/%1.svg\"\n"
+               "    _icon='%1'\n"
+               "  elif [ -n \"$_png\" ]; then\n"
+               "    install -Dm644 \"$_png\" \"%{buildroot}/usr/share/icons/hicolor/256x256/apps/%1.png\"\n"
+               "    _icon='%1'\n"
+               "  fi\n"
+               "else\n"
+               "  install -Dm755 \"%{_builddir}/%5\" \"%{buildroot}/opt/%1/%5\"\n"
+               "fi\n"
+               "rm -rf \"$_tmp\"\n"
+               "ln -sf \"${_exec}\" \"%{buildroot}/usr/bin/%1\"\n"
+               "cat > \"%{buildroot}/usr/share/applications/%1.desktop\" <<EOF\n"
+               "[Desktop Entry]\n"
+               "Name=%6\n"
+               "Comment=%3\n"
+               "Exec=\"${_exec}\" %%U\n"
+               "Icon=${_icon}\n"
+               "Type=Application\n"
+               "Terminal=false\n"
+               "StartupNotify=true\n"
+               "StartupWMClass=%1\n"
+               "Categories=%7;\n"
+               "EOF\n"
+               "chmod 0644 \"%{buildroot}/usr/share/applications/%1.desktop\"\n"
+               "find \"%{buildroot}\" -mindepth 1 \\( -type f -o -type l \\) | sed \"s|^%{buildroot}||\" > \"%{_builddir}/files.list\"\n\n"
+               "%files -f %{_builddir}/files.list\n")
+        .arg(safeSlug, safeVer, safeSummary, urlLine, appImageFilename, title, resolvedCat);
+}
+
+QString injectRequiresIntoRpmSpec(const QString &specText, const QStringList &reqList) {
+    if (reqList.isEmpty())
+        return specText;
+    QStringList cleanDeps;
+    for (const QString &d : reqList) {
+        const QString t = d.trimmed();
+        if (!t.isEmpty() && !cleanDeps.contains(t))
+            cleanDeps.append(t);
+    }
+    if (cleanDeps.isEmpty())
+        return specText;
+
+    QString block;
+    for (const QString &d : cleanDeps)
+        block += "Requires:       " + d + "\n";
+
+    QString out = specText;
+    static const QRegularExpression existingReqRe(R"((?m)^Requires:.*\n?)");
+    out.remove(existingReqRe);
+    static const QRegularExpression autoReqRe(R"((?m)^AutoReqProv:.*$)");
+    if (auto m = autoReqRe.match(out); m.hasMatch()) {
+        out.insert(m.capturedEnd(), "\n" + block.trimmed());
+        return out;
+    }
+    static const QRegularExpression licenseRe(R"((?m)^License:.*$)");
+    if (auto m = licenseRe.match(out); m.hasMatch()) {
+        out.insert(m.capturedEnd(), "\n" + block.trimmed());
+        return out;
+    }
+    return block + out;
+}
+
+LintReport lintRpmPackage(const QString &specPath, const QString &builtRpmPath) {
+    LintReport rep;
+    QStringList rawLines;
+
+    if (!specPath.isEmpty() && QFileInfo::exists(specPath)) {
+        QFile f(specPath);
+        if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            const QString sp = QString::fromUtf8(f.readAll());
+            if (!sp.contains(QRegularExpression(R"((?m)^Name:\s*\S+)")))
+                rep.errors.append(QStringLiteral("RPM spec is missing Name:"));
+            if (!sp.contains(QRegularExpression(R"((?m)^Version:\s*\S+)")))
+                rep.errors.append(QStringLiteral("RPM spec is missing Version:"));
+            if (!sp.contains(QRegularExpression(R"((?m)^Release:\s*\S+)")))
+                rep.errors.append(QStringLiteral("RPM spec is missing Release:"));
+            if (!sp.contains(QRegularExpression(R"((?m)^Summary:\s*\S+)")))
+                rep.errors.append(QStringLiteral("RPM spec is missing Summary:"));
+            if (!sp.contains(QRegularExpression(R"((?m)^License:\s*\S+)")))
+                rep.errors.append(QStringLiteral("RPM spec is missing License:"));
+            if (!sp.contains(QRegularExpression(R"((?m)^%install\b)")))
+                rep.errors.append(QStringLiteral("RPM spec is missing %install section"));
+            if (!sp.contains(QRegularExpression(R"((?m)^%files\b)")))
+                rep.errors.append(QStringLiteral("RPM spec is missing %files section"));
+            if (!sp.contains(QRegularExpression(R"((?m)^Requires:)")))
+                rep.info.append(QStringLiteral("No explicit Requires: entries declared"));
+            if (!sp.contains(QRegularExpression(R"((?m)^URL:\s*https?://)")))
+                rep.info.append(QStringLiteral("Homepage URL: is empty"));
+        }
+    }
+
+    const QString rpmlint = QStandardPaths::findExecutable("rpmlint");
+    rep.namcapAvailable = !rpmlint.isEmpty();
+    if (!rpmlint.isEmpty()) {
+        QStringList targets;
+        if (!specPath.isEmpty() && QFileInfo::exists(specPath))
+            targets.append(specPath);
+        if (!builtRpmPath.isEmpty() && QFileInfo::exists(builtRpmPath))
+            targets.append(builtRpmPath);
+        if (!targets.isEmpty()) {
+            QProcess proc;
+            proc.setProcessChannelMode(QProcess::MergedChannels);
+            proc.start(rpmlint, targets);
+            if (proc.waitForFinished(20000)) {
+                const QString out = QString::fromUtf8(proc.readAllStandardOutput()).trimmed();
+                for (const QString &line : out.split('\n', Qt::SkipEmptyParts)) {
+                    const QString trimmed = line.trimmed();
+                    rawLines.append(trimmed);
+                    if (trimmed.contains(" E: "))
+                        rep.errors.append(trimmed);
+                    else if (trimmed.contains(" W: "))
+                        rep.warnings.append(trimmed);
+                    else if (!trimmed.startsWith("==="))
+                        rep.info.append(trimmed);
+                }
+            }
+        }
+    } else {
+        rep.info.append(QStringLiteral("Tip: install 'rpmlint' from Fedora repos (search 'rpmlint' in Parcel) for deeper RPM/spec linting."));
+    }
+
+    rep.rawOutput = rawLines.isEmpty() ? (rep.errors + rep.warnings + rep.info).join('\n') : rawLines.join('\n');
+    rep.ok = rep.errors.isEmpty();
+    return rep;
 }
 
 QString injectDependsIntoPkgbuild(const QString &pkgbuildText, const QStringList &depends) {

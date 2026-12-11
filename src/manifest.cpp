@@ -89,6 +89,20 @@ QJsonObject ParcelApp::toJson() const {
         obj["aurPublishedPkg"] = aurPublishedPkg;
     if (!aurPublishedVersion.isEmpty())
         obj["aurPublishedVersion"] = aurPublishedVersion;
+    if (!specPath.isEmpty())
+        obj["specPath"] = specPath;
+    if (!coprProject.isEmpty())
+        obj["coprProject"] = coprProject;
+    if (!launchEnv.isEmpty())
+        obj["launchEnv"] = launchEnv;
+    if (!launchArgs.isEmpty())
+        obj["launchArgs"] = launchArgs;
+    if (versionLocked)
+        obj["versionLocked"] = true;
+    if (!explicitInstall)
+        obj["explicitInstall"] = false;
+    if (!selectedForUpdate)
+        obj["selectedForUpdate"] = false;
     if (waylandForced)
         obj["waylandForced"] = true;
     obj["inMenu"] = inMenu;
@@ -110,7 +124,7 @@ ParcelApp ParcelApp::fromJson(const QJsonObject &obj) {
         app.kind = inferDefaultKind(app);
     app.installMode = obj.value("installMode").toString("default");
     app.packageId = obj.value("packageId").toString();
-    if (app.packageId.isEmpty() && (app.source == "repo" || app.source == "aur" || app.source == "flatpak"))
+    if (app.packageId.isEmpty() && (app.source == "repo" || app.source == "copr" || app.source == "aur" || app.source == "flatpak"))
         app.packageId = app.name;
     app.description = obj.value("description").toString();
     app.url = obj.value("url").toString();
@@ -136,6 +150,13 @@ ParcelApp ParcelApp::fromJson(const QJsonObject &obj) {
     app.previousVersion = obj.value("previousVersion").toString();
     app.aurPublishedPkg = obj.value("aurPublishedPkg").toString();
     app.aurPublishedVersion = obj.value("aurPublishedVersion").toString();
+    app.specPath = obj.value("specPath").toString();
+    app.coprProject = obj.value("coprProject").toString();
+    app.launchEnv = obj.value("launchEnv").toString();
+    app.launchArgs = obj.value("launchArgs").toString();
+    app.versionLocked = obj.value("versionLocked").toBool(false);
+    app.explicitInstall = obj.value("explicitInstall").toBool(true);
+    app.selectedForUpdate = obj.value("selectedForUpdate").toBool(true);
     app.waylandForced = obj.value("waylandForced").toBool(false);
     app.inMenu = obj.value("inMenu").toBool(!app.desktopPath.isEmpty());
     app.menuCategory = obj.value("menuCategory").toString();
@@ -176,6 +197,13 @@ QVariantMap ParcelApp::toVariantMap() const {
         {"previousVersion", previousVersion},
         {"aurPublishedPkg", aurPublishedPkg},
         {"aurPublishedVersion", aurPublishedVersion},
+        {"specPath", specPath},
+        {"coprProject", coprProject},
+        {"launchEnv", launchEnv},
+        {"launchArgs", launchArgs},
+        {"versionLocked", versionLocked},
+        {"explicitInstall", explicitInstall},
+        {"selectedForUpdate", selectedForUpdate},
         {"waylandForced", waylandForced},
         {"inMenu", inMenu},
         {"menuCategory", menuCategory},

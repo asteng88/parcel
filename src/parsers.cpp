@@ -41,6 +41,60 @@ QVariantMap SearchResult::toVariantMap() const {
     };
 }
 
+QVariantMap RepoEntry::toVariantMap() const {
+    return {
+        {"id", id},
+        {"name", name.isEmpty() ? id : name},
+        {"enabled", enabled},
+        {"isCopr", isCopr},
+        {"isRpmFusion", isRpmFusion},
+    };
+}
+
+QVariantMap DnfHistoryEntry::toVariantMap() const {
+    return {
+        {"id", id},
+        {"commandLine", commandLine},
+        {"dateTime", dateTime},
+        {"actions", actions},
+        {"alteredCount", alteredCount},
+    };
+}
+
+QVariantMap FirmwareDevice::toVariantMap() const {
+    return {
+        {"deviceId", deviceId},
+        {"name", name},
+        {"vendor", vendor},
+        {"summary", summary},
+        {"currentVersion", currentVersion},
+        {"latestVersion", latestVersion},
+        {"updateDescription", updateDescription},
+        {"plugin", plugin},
+        {"updatable", updatable},
+        {"updateAvailable", updateAvailable},
+    };
+}
+
+QVariantMap ConfigDiffEntry::toVariantMap() const {
+    return {
+        {"configPath", configPath},
+        {"rpmFilePath", rpmFilePath},
+        {"kind", kind},
+        {"diffText", diffText},
+    };
+}
+
+QVariantMap DowngradeCandidate::toVariantMap() const {
+    return {
+        {"name", name},
+        {"version", version},
+        {"arch", arch},
+        {"repository", repository},
+        {"nevra", nevra},
+    };
+}
+
 namespace Parsers {
 
 namespace {
@@ -197,19 +251,19 @@ int assetRank(const QString &kind, const QString &fileName, const QString &arch,
                                  : QStringLiteral("x86_64");
 
     int base = 10;
-    if (kind == "pkg") base = 100;
+    if (kind == "rpm") base = 100;
     else if (kind == "appimage") base = 92;
-    else if (kind == "flatpakref") base = 80;
+    else if (kind == "flatpakref") base = 82;
     else if (kind == "archive") base = 70;
-    else if (kind == "deb") base = 65;
-    else if (kind == "rpm") base = 62;
+    else if (kind == "deb") base = 64;
+    else if (kind == "pkg") base = 58;
     else if (kind == "script") base = 35;
 
     if (!preferKind.isEmpty()) {
         if (kind == preferKind)
             base += 40;
         else if ((preferKind == "archive" || preferKind == "deb" || preferKind == "rpm" || preferKind == "pkg") &&
-                 (kind == "pkg" || kind == "archive" || kind == "deb" || kind == "rpm"))
+                 (kind == "rpm" || kind == "archive" || kind == "deb" || kind == "pkg"))
             base += 15;
     }
 
@@ -219,7 +273,7 @@ int assetRank(const QString &kind, const QString &fileName, const QString &arch,
             break;
         }
     }
-    if (lower.contains("arch")) base += 15;
+    if (lower.contains("fedora") || lower.contains(".fc")) base += 15;
     if (lower.contains("linux")) base += 10;
     if (lower.contains("musl")) base -= 5;
     return base;
@@ -237,6 +291,351 @@ QString extractVersionFromText(const QString &text) {
     if (auto m = verRe.match(cleaned); m.hasMatch())
         return m.captured(1);
     return {};
+}
+
+QVector<SearchResult> parseDnfRepoquery(const QString &output) {
+    QVector<SearchResult> results;
+    QHash<QString, int> indexByName;
+    const QString arch = hostArch();
+
+    for (const QString &rawLine : output.split('\n', Qt::SkipEmptyParts)) {
+        const QStringList cols = rawLine.split('\t');
+        if (cols.size() < 4)
+            continue;
+        const QString name = cols[0].trimmed();
+        const QString evr = cols[1].trimmed();
+        const QString pkgArch = cols[2].trimmed();
+        const QString repo = cols[3].trimmed();
+        const QString summary = cols.size() > 4 ? cols[4].trimmed() : QString();
+        const QString url = cols.size() > 5 ? cols[5].trimmed() : QString();
+
+        if (name.isEmpty())
+            continue;
+        if (!pkgArch.isEmpty() && pkgArch != arch && pkgArch != "noarch" && pkgArch != "src")
+            continue;
+
+        SearchResult item;
+        item.source = repo.startsWith("copr:") ? QStringLiteral("copr") : QStringLiteral("repo");
+        item.kind = item.source;
+        item.repository = repo.isEmpty() ? QStringLiteral("fedora") : repo;
+        item.name = name;
+        item.displayName = name;
+        item.packageId = name;
+        item.id = item.source + ":" + name;
+        item.version = evr;
+        item.arch = pkgArch.isEmpty() ? arch : pkgArch;
+        item.description = summary;
+        item.url = url;
+
+        if (indexByName.contains(name)) {
+            // Keep the newest version when both 'fedora' and 'updates' list the same package.
+            const int idx = indexByName.value(name);
+            if (compareVersions(evr, results[idx].version) > 0)
+                results[idx] = item;
+        } else {
+            indexByName.insert(name, results.size());
+            results.append(item);
+        }
+    }
+    return results;
+}
+
+QVector<SearchResult> parseDnfSearch(const QString &output) {
+    QVector<SearchResult> results;
+    QSet<QString> seen;
+    const QString arch = hostArch();
+    // Matches both dnf5 (" ripgrep.x86_64\tLine-oriented search tool") and dnf4 ("ripgrep.x86_64 : Line-oriented search tool").
+    static const QRegularExpression dnf5Re(R"(^\s*([^\s.]+)\.([A-Za-z0-9_]+)\t+(.*)$)");
+    static const QRegularExpression dnf4Re(R"(^\s*([^\s.]+)\.([A-Za-z0-9_]+)\s*:\s*(.*)$)");
+
+    for (const QString &rawLine : output.split('\n', Qt::SkipEmptyParts)) {
+        if (rawLine.startsWith("Matched fields:") || rawLine.startsWith("===") || rawLine.startsWith("Last metadata"))
+            continue;
+        auto m = dnf5Re.match(rawLine);
+        if (!m.hasMatch())
+            m = dnf4Re.match(rawLine);
+        if (!m.hasMatch())
+            continue;
+        const QString name = m.captured(1).trimmed();
+        const QString pkgArch = m.captured(2).trimmed();
+        const QString summary = m.captured(3).trimmed();
+        if (name.isEmpty() || seen.contains(name))
+            continue;
+        if (pkgArch != arch && pkgArch != "noarch")
+            continue;
+        seen.insert(name);
+
+        SearchResult item;
+        item.source = "repo";
+        item.kind = "repo";
+        item.repository = "fedora";
+        item.name = name;
+        item.displayName = name;
+        item.packageId = name;
+        item.id = "repo:" + name;
+        item.arch = pkgArch;
+        item.description = summary;
+        results.append(item);
+    }
+    return results;
+}
+
+QVector<SearchResult> parseCoprSearchJson(const QByteArray &json, QString *error) {
+    QVector<SearchResult> results;
+    QJsonParseError parseError;
+    const QJsonDocument doc = QJsonDocument::fromJson(json, &parseError);
+    if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
+        if (error)
+            *error = "Invalid Fedora COPR response";
+        return results;
+    }
+
+    const QJsonArray items = doc.object().value("items").toArray();
+    const QString arch = hostArch();
+    QSet<QString> seen;
+
+    for (const auto &val : items) {
+        if (!val.isObject())
+            continue;
+        const QJsonObject obj = val.toObject();
+        const QString owner = obj.value("ownername").toString().trimmed();
+        const QString projName = obj.value("name").toString().trimmed();
+        const QString fullName = obj.value("full_name").toString(!owner.isEmpty() && !projName.isEmpty() ? (owner + "/" + projName) : QString()).trimmed();
+        if (fullName.isEmpty() || seen.contains(fullName))
+            continue;
+
+        // Filter to projects that have at least one Fedora chroot when chroot_repos is present.
+        const QJsonObject chroots = obj.value("chroot_repos").toObject();
+        bool hasFedoraChroot = chroots.isEmpty();
+        for (auto it = chroots.constBegin(); it != chroots.constEnd(); ++it) {
+            if (it.key().startsWith("fedora-")) {
+                hasFedoraChroot = true;
+                break;
+            }
+        }
+        if (!hasFedoraChroot)
+            continue;
+
+        seen.insert(fullName);
+        SearchResult item;
+        item.source = "copr";
+        item.kind = "copr";
+        item.repository = "copr:" + fullName;
+        item.name = projName.isEmpty() ? fullName : projName;
+        item.displayName = fullName;
+        item.packageId = projName.isEmpty() ? fullName : projName;
+        item.id = "copr:" + fullName;
+        item.maintainer = owner;
+        item.description = obj.value("description").toString().trimmed();
+        if (item.description.isEmpty())
+            item.description = QString("Fedora COPR repository %1").arg(fullName);
+        item.url = obj.value("homepage").toString().trimmed();
+        if (item.url.isEmpty())
+            item.url = "https://copr.fedorainfracloud.org/coprs/" + fullName + "/";
+        item.arch = arch;
+        results.append(item);
+        if (results.size() >= 25)
+            break;
+    }
+    return results;
+}
+
+QHash<QString, QString> parseRpmInstalled(const QString &output) {
+    QHash<QString, QString> installed;
+    for (const QString &rawLine : output.split('\n', Qt::SkipEmptyParts)) {
+        const QStringList cols = rawLine.split('\t');
+        if (cols.size() >= 2) {
+            const QString name = cols[0].trimmed();
+            const QString ver = cols[1].trimmed();
+            if (!name.isEmpty())
+                installed.insert(name, ver);
+        } else {
+            const QStringList parts = rawLine.trimmed().split(' ', Qt::SkipEmptyParts);
+            if (parts.size() >= 2)
+                installed.insert(parts[0], parts[1]);
+        }
+    }
+    return installed;
+}
+
+QHash<QString, QString> parseDnfCheckUpgrade(const QString &output) {
+    QHash<QString, QString> updates;
+    static const QRegularExpression lineRe(R"(^([^\s.]+)\.(?:x86_64|aarch64|noarch|i686|armv7hl)\s+(\S+)\s+(\S+))");
+    for (const QString &rawLine : output.split('\n', Qt::SkipEmptyParts)) {
+        const QString line = rawLine.trimmed();
+        if (line.isEmpty() || line.startsWith("Upgrades") || line.startsWith("Obsoleting") ||
+            line.startsWith("Last metadata") || line.startsWith("Updating and loading")) {
+            continue;
+        }
+        if (auto m = lineRe.match(line); m.hasMatch())
+            updates.insert(m.captured(1), m.captured(2));
+    }
+    return updates;
+}
+
+QVector<RepoEntry> parseDnfRepolist(const QString &output) {
+    QVector<RepoEntry> repos;
+    static const QRegularExpression rowRe(R"(^(\S+)\s+(.+?)\s+(enabled|disabled)\s*$)");
+    for (const QString &rawLine : output.split('\n', Qt::SkipEmptyParts)) {
+        const QString line = rawLine.trimmed();
+        if (line.isEmpty() || line.startsWith("repo id", Qt::CaseInsensitive) || line.startsWith("Updating "))
+            continue;
+        const auto m = rowRe.match(line);
+        if (!m.hasMatch())
+            continue;
+        RepoEntry r;
+        r.id = m.captured(1).trimmed();
+        r.name = m.captured(2).trimmed();
+        r.enabled = (m.captured(3).compare("enabled", Qt::CaseInsensitive) == 0);
+        r.isCopr = r.id.startsWith("copr:", Qt::CaseInsensitive);
+        r.isRpmFusion = r.id.contains("rpmfusion", Qt::CaseInsensitive);
+        repos.append(r);
+    }
+    return repos;
+}
+
+QVector<DnfHistoryEntry> parseDnfHistoryList(const QString &output) {
+    QVector<DnfHistoryEntry> entries;
+    // Matches both dnf5 (" 2 dnf5 install foo  2026-11-01 06:47:42  1")
+    // and dnf4 (" 2 | install foo | 2026-11-01 06:47 | Install | 1").
+    static const QRegularExpression dnf4Re(R"(^\s*(\d+)\s*\|\s*(.+?)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*(\d+))");
+    static const QRegularExpression dnf5Re(R"(^\s*(\d+)\s+(.+?)\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})(?:\s+([A-Za-z][A-Za-z,\s-]*?))?\s+(\d+)\s*$)");
+    for (const QString &rawLine : output.split('\n', Qt::SkipEmptyParts)) {
+        if (rawLine.contains("Command line") || rawLine.trimmed().startsWith("---"))
+            continue;
+        if (auto m = dnf4Re.match(rawLine); m.hasMatch()) {
+            DnfHistoryEntry e;
+            e.id = m.captured(1).toInt();
+            e.commandLine = m.captured(2).trimmed();
+            e.dateTime = m.captured(3).trimmed();
+            e.actions = m.captured(4).trimmed();
+            e.alteredCount = m.captured(5).toInt();
+            entries.append(e);
+        } else if (auto m = dnf5Re.match(rawLine); m.hasMatch()) {
+            DnfHistoryEntry e;
+            e.id = m.captured(1).toInt();
+            e.commandLine = m.captured(2).trimmed();
+            e.dateTime = m.captured(3).trimmed();
+            e.actions = m.captured(4).trimmed();
+            e.alteredCount = m.captured(5).toInt();
+            if (e.actions.isEmpty()) {
+                if (e.commandLine.contains("install", Qt::CaseInsensitive)) e.actions = "Install";
+                else if (e.commandLine.contains("upgrade", Qt::CaseInsensitive)) e.actions = "Upgrade";
+                else if (e.commandLine.contains("remove", Qt::CaseInsensitive)) e.actions = "Remove";
+                else if (e.commandLine.contains("downgrade", Qt::CaseInsensitive)) e.actions = "Downgrade";
+                else e.actions = "Transaction";
+            }
+            entries.append(e);
+        }
+    }
+    return entries;
+}
+
+QSet<QString> parseVersionlockList(const QString &output) {
+    QSet<QString> locked;
+    static const QRegularExpression pkgNameRe(R"(^Package name:\s*(\S+))");
+    static const QRegularExpression nevraRe(R"(^(?:\d+:)?([A-Za-z0-9_+.-]+?)-[0-9])");
+    for (const QString &rawLine : output.split('\n', Qt::SkipEmptyParts)) {
+        const QString line = rawLine.trimmed();
+        if (line.isEmpty() || line.startsWith('#') || line.startsWith("Updating "))
+            continue;
+        if (auto m = pkgNameRe.match(line); m.hasMatch()) {
+            locked.insert(m.captured(1).trimmed());
+            continue;
+        }
+        if (auto m = nevraRe.match(line); m.hasMatch()) {
+            locked.insert(m.captured(1).trimmed());
+        }
+    }
+    return locked;
+}
+
+QVector<DowngradeCandidate> parseDowngradeCandidates(const QString &output, const QString &installedVersion) {
+    QVector<DowngradeCandidate> candidates;
+    QSet<QString> seenEvr;
+    const QString arch = hostArch();
+    for (const QString &rawLine : output.split('\n', Qt::SkipEmptyParts)) {
+        const QStringList cols = rawLine.split('\t');
+        if (cols.size() < 4)
+            continue;
+        const QString name = cols[0].trimmed();
+        const QString evr = cols[1].trimmed();
+        const QString pkgArch = cols[2].trimmed();
+        const QString repo = cols[3].trimmed();
+        if (name.isEmpty() || evr.isEmpty() || seenEvr.contains(evr))
+            continue;
+        if (!pkgArch.isEmpty() && pkgArch != arch && pkgArch != "noarch")
+            continue;
+        if (!installedVersion.isEmpty() && compareVersions(evr, installedVersion) >= 0)
+            continue;
+        seenEvr.insert(evr);
+        DowngradeCandidate c;
+        c.name = name;
+        c.version = evr;
+        c.arch = pkgArch;
+        c.repository = repo;
+        c.nevra = QString("%1-%2.%3").arg(name, evr, pkgArch);
+        candidates.append(c);
+    }
+    std::sort(candidates.begin(), candidates.end(), [](const DowngradeCandidate &a, const DowngradeCandidate &b) {
+        return compareVersions(a.version, b.version) > 0;
+    });
+    return candidates;
+}
+
+QVector<FirmwareDevice> parseFwupdDevicesJson(const QByteArray &json, QString *error) {
+    QVector<FirmwareDevice> devices;
+    QJsonParseError parseError;
+    const QJsonDocument doc = QJsonDocument::fromJson(json, &parseError);
+    if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
+        if (error)
+            *error = "Invalid fwupdmgr JSON response";
+        return devices;
+    }
+    const QJsonArray arr = doc.object().value("Devices").toArray();
+    for (const auto &val : arr) {
+        if (!val.isObject())
+            continue;
+        const QJsonObject obj = val.toObject();
+        FirmwareDevice d;
+        d.deviceId = obj.value("DeviceId").toString();
+        d.name = obj.value("Name").toString();
+        d.vendor = obj.value("Vendor").toString();
+        d.summary = obj.value("Summary").toString();
+        d.currentVersion = obj.value("Version").toString();
+        d.plugin = obj.value("Plugin").toString();
+
+        const QJsonArray flags = obj.value("Flags").toArray();
+        for (const auto &f : flags) {
+            if (f.toString() == "updatable")
+                d.updatable = true;
+        }
+        const QJsonArray releases = obj.value("Releases").toArray();
+        if (!releases.isEmpty() && releases.first().isObject()) {
+            const QJsonObject rel = releases.first().toObject();
+            const QString relVer = rel.value("Version").toString();
+            if (!relVer.isEmpty() && relVer != d.currentVersion && compareVersions(relVer, d.currentVersion) > 0) {
+                d.latestVersion = relVer;
+                d.updateDescription = stripHtmlTags(rel.value("Description").toString());
+                d.updateAvailable = true;
+            }
+        }
+        if (!d.name.isEmpty())
+            devices.append(d);
+    }
+    return devices;
+}
+
+QVector<FirmwareDevice> parseFwupdUpdatesJson(const QByteArray &json, QString *error) {
+    QVector<FirmwareDevice> devices = parseFwupdDevicesJson(json, error);
+    QVector<FirmwareDevice> updates;
+    for (auto &d : devices) {
+        if (!d.latestVersion.isEmpty() || d.updateAvailable) {
+            d.updateAvailable = true;
+            updates.append(d);
+        }
+    }
+    return updates;
 }
 
 QVector<SearchResult> parsePacmanSearch(const QString &output) {
@@ -1158,22 +1557,28 @@ QString desktopFileContents(const QString &slug,
     return out;
 }
 
-QString formatByteSize(qint64 bytes) {
-    if (bytes < 0)
+QString formatByteSize(qint64 bytes, bool showSign) {
+    if (bytes < 0 && !showSign)
         return {};
+    const bool negative = bytes < 0;
+    const double absBytes = static_cast<double>(negative ? -bytes : bytes);
+    const QString prefix = negative ? QStringLiteral("-") : (showSign && bytes > 0 ? QStringLiteral("+") : QString());
     constexpr double kKiB = 1024.0;
     constexpr double kMiB = 1024.0 * 1024.0;
     constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
-    if (bytes >= kGiB)
-        return QString::number(bytes / kGiB, 'f', 2) + " GB";
-    if (bytes >= kMiB)
-        return QString::number(bytes / kMiB, 'f', 1) + " MB";
-    if (bytes >= kKiB)
-        return QString::number(bytes / kKiB, 'f', 0) + " KB";
-    return QString::number(bytes) + " B";
+    constexpr double kTiB = 1024.0 * 1024.0 * 1024.0 * 1024.0;
+    if (absBytes >= kTiB)
+        return prefix + QString::number(absBytes / kTiB, 'f', 2) + " TiB";
+    if (absBytes >= kGiB)
+        return prefix + QString::number(absBytes / kGiB, 'f', 2) + " GiB";
+    if (absBytes >= kMiB)
+        return prefix + QString::number(absBytes / kMiB, 'f', 2) + " MiB";
+    if (absBytes >= kKiB)
+        return prefix + QString::number(absBytes / kKiB, 'f', 1) + " KiB";
+    return prefix + QString::number(static_cast<qint64>(absBytes)) + " B";
 }
 
-OperationProgressUpdate parseOperationProgress(const QString &rawLine, bool isAur, double currentProgress) {
+OperationProgressUpdate parseOperationProgress(const QString &rawLine, bool isBuild, double currentProgress) {
     static const QRegularExpression ansiRe(R"(\x1B\[[0-9;?]*[ -/]*[@-~])");
     QString line = rawLine;
     line.remove(ansiRe);
@@ -1190,12 +1595,57 @@ OperationProgressUpdate parseOperationProgress(const QString &rawLine, bool isAu
     };
 
     static const QRegularExpression stepCountRe(R"(^\(\s*(\d+)\s*/\s*(\d+)\s*\)\s+(.+)$)");
+    static const QRegularExpression dnfStepRe(R"(^\[\s*(\d+)\s*/\s*(\d+)\s*\]\s+(Installing|Upgrading|Removing|Reinstalling|Downgrading|Verifying|Running scriptlet|Preparing|Total)\b(.*)$)");
     static const QRegularExpression totalDownloadRe(R"(^Total\s*\(\s*(\d+)\s*/\s*(\d+)\s*\).*?(\d+)%)");
     static const QRegularExpression trailingPctRe(R"(\s(\d{1,3})%$)");
     static const QRegularExpression ninjaStepRe(R"(^\[\s*(\d+)\s*/\s*(\d+)\s*\]\s+(.+)$)");
     static const QRegularExpression cargoCompileRe(R"(^(Compiling|Downloading|Downloaded|Linking|Finished)\s+(.+)$)");
 
-    if (isAur) {
+    // Fedora DNF5 / DNF4 / rpmbuild / fwupdmgr progress lines
+    if (line.startsWith("Updating and loading repositories"))
+        return make(0.08, "Updating Fedora repositories…");
+    if (line.startsWith("Repositories loaded"))
+        return make(0.16, "Repositories loaded");
+    if (line.startsWith("Downloading Packages") || line.startsWith("Downloading packages"))
+        return make(0.24, "Downloading RPM packages…");
+    if (line.startsWith("Running transaction check"))
+        return make(0.58, "Running RPM transaction check…");
+    if (line.startsWith("Transaction check succeeded"))
+        return make(0.64, "Transaction check succeeded");
+    if (line.startsWith("Running transaction test"))
+        return make(0.68, "Testing RPM transaction…");
+    if (line.startsWith("Transaction test succeeded"))
+        return make(0.73, "Transaction test succeeded");
+    if (line.startsWith("Running transaction"))
+        return make(0.76, "Applying RPM transaction…");
+    if (line.startsWith("Complete!"))
+        return make(0.99, "Transaction complete");
+    if (line.startsWith("Executing(%prep)"))
+        return make(0.32, "Preparing RPM build…");
+    if (line.startsWith("Executing(%build)"))
+        return make(0.48, "Building RPM package…");
+    if (line.startsWith("Executing(%install)"))
+        return make(0.65, "Staging RPM install tree…");
+    if (line.startsWith("Processing files:"))
+        return make(0.78, "Packaging RPM files…");
+    if (line.startsWith("Wrote:") && line.endsWith(".rpm"))
+        return make(0.88, "Installing built RPM…");
+    if (line.startsWith("Decompressing") || line.startsWith("Writing…") || line.startsWith("Restarting device"))
+        return make(0.65, line);
+    if (auto m = dnfStepRe.match(line); m.hasMatch()) {
+        const int cur = m.captured(1).toInt();
+        const int tot = m.captured(2).toInt();
+        const QString verb = m.captured(3);
+        const QString rest = m.captured(4).trimmed();
+        if (tot > 0 && cur >= 0 && cur <= tot) {
+            const double frac = static_cast<double>(cur) / static_cast<double>(tot);
+            const double base = (verb == "Total") ? 0.25 : 0.76;
+            const double span = (verb == "Total") ? 0.30 : 0.22;
+            return make(base + span * frac, QString("[%1/%2] %3 %4").arg(cur).arg(tot).arg(verb, rest).trimmed());
+        }
+    }
+
+    if (isBuild) {
         if (line.startsWith(":: Checking for conflicts") || line.startsWith(":: Checking for inner conflicts"))
             return make(0.05, "Checking for conflicts…");
         if (line.contains("PKGBUILD up to date") || line.contains("Downloaded PKGBUILD") || line.contains("Downloading PKGBUILD"))
@@ -1498,10 +1948,10 @@ LocalPackageInfo parseLocalPackageFile(const QString &filePath) {
 
 void evaluateAndRankSearchResult(SearchResult &item,
                                  const QString &query,
-                                 bool hasYay,
+                                 bool hasCoprOrHelper,
                                  bool hasBsdtar,
-                                 bool hasMakepkg) {
-    Q_UNUSED(hasMakepkg);
+                                 bool hasRpmbuild) {
+    Q_UNUSED(hasRpmbuild);
     const QString k = item.kind.isEmpty() ? item.source : item.kind;
     const QString arch = hostArch();
     const QString checkName = !item.assetName.isEmpty() ? item.assetName
@@ -1509,10 +1959,13 @@ void evaluateAndRankSearchResult(SearchResult &item,
 
     // 1. Validate installability (preserve pre-existing unavailableReason e.g. from GitHub release check).
     if (item.installable) {
-        if (item.source == "aur" && !hasYay) {
+        if (item.source == "copr" && !hasCoprOrHelper) {
             item.installable = false;
-            item.unavailableReason = QStringLiteral("yay is not installed");
-        } else if ((k == "deb" || k == "rpm" || k == "archive") && !hasBsdtar) {
+            item.unavailableReason = QStringLiteral("dnf copr plugin is not installed");
+        } else if (item.source == "aur" && !hasCoprOrHelper) {
+            item.installable = false;
+            item.unavailableReason = QStringLiteral("AUR packages require Arch Linux");
+        } else if ((k == "deb" || k == "archive") && !hasBsdtar) {
             item.installable = false;
             item.unavailableReason = QStringLiteral("bsdtar is required to extract this package");
         } else if (!checkName.isEmpty() && (k == "appimage" || k == "deb" || k == "rpm" || k == "archive" || k == "pkg")) {
@@ -1540,41 +1993,40 @@ void evaluateAndRankSearchResult(SearchResult &item,
 
     int score = 0;
 
-    // Source & format tier (Native Arch/Omarchy Pacman > AUR > Local Downloads > Flathub > Verified GitHub > Direct Web > Web Page)
+    // Source & format tier (Fedora Official Repos > RPM Fusion > COPR > Local RPM > Flathub > Local AppImage > GitHub > Web)
     if (item.source == "repo") {
-        score += (item.repository == "omarchy") ? 950 : 900;
-    } else if (item.source == "aur") {
-        score += 780;
-        const QString lowName = item.name.toLower();
-        if (lowName.endsWith("-bin")) score += 35;
-        else if (lowName.endsWith("-appimage")) score += 20;
-        else if (lowName.endsWith("-git")) score -= 25;
-        if (item.outOfDate) score -= 45;
-        score += std::min(40, item.votesOrStars / 10);
+        if (item.repository == "fedora" || item.repository == "updates")
+            score += 950;
+        else if (item.repository.contains("rpmfusion", Qt::CaseInsensitive))
+            score += 910;
+        else
+            score += 890;
+    } else if (item.source == "copr") {
+        score += 810;
     } else if (item.source == "local") {
-        score += 740;
-        if (k == "pkg") score += 90;
+        score += 750;
+        if (k == "rpm") score += 95;
         else if (k == "appimage") score += 60;
         else if (k == "archive") score += 45;
         else if (k == "deb") score += 40;
-        else if (k == "rpm") score += 35;
-        else if (k == "flatpakref") score += 30;
+        else if (k == "flatpakref") score += 35;
+        else if (k == "pkg") score += 20;
         else if (k == "script") score -= 80;
     } else if (item.source == "flatpak") {
-        score += 700;
+        score += 740;
     } else if (item.source == "github") {
-        score += !item.downloadUrl.isEmpty() ? 660 : 560;
-        if (k == "pkg") score += 60;
+        score += !item.downloadUrl.isEmpty() ? 670 : 560;
+        if (k == "rpm") score += 70;
         else if (k == "appimage") score += 45;
         else if (k == "archive") score += 30;
-        else if (k == "deb" || k == "rpm") score += 25;
+        else if (k == "deb") score += 25;
         score += std::min(35, item.votesOrStars / 500);
     } else if (item.source == "web") {
         if (k == "webpage") {
             score += 200; // Web pages require scanning or manual browsing — rank below direct installers.
         } else {
             score += 640; // Direct Linux download link (or scanned from page)
-            if (k == "pkg") score += 50;
+            if (k == "rpm") score += 60;
             else if (k == "appimage") score += 35;
         }
     }

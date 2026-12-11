@@ -35,8 +35,15 @@ struct ParcelApp {
     QString pkgbuildPath;      // Verified PKGBUILD directory for converted pacman packages
     QString previousPkgPath;   // Last built .pkg.tar.* kept for 1-click rollback
     QString previousVersion;   // Version of previousPkgPath for rollback button label
-    QString aurPublishedPkg;   // Published AUR package name (e.g. "foo-bin")
-    QString aurPublishedVersion; // Last version pushed to AUR (for 1-click bump & republish)
+    QString aurPublishedPkg;   // Published AUR package name (legacy)
+    QString aurPublishedVersion; // Last version pushed to AUR (legacy)
+    QString specPath;          // Verified RPM .spec directory for converted Fedora RPM packages
+    QString coprProject;       // Linked Fedora COPR project ("owner/project")
+    QString launchEnv;         // Custom KEY=VAL environment variables for AppImage/local launcher
+    QString launchArgs;        // Custom extra CLI launch arguments for AppImage/local launcher
+    bool versionLocked = false; // True when locked via dnf versionlock
+    bool explicitInstall = true; // True for explicitly installed apps vs pulled dependencies
+    bool selectedForUpdate = true; // Selective batch-update checkbox state
     bool waylandForced = false; // True when --ozone-platform-hint=auto is enabled on launcher entry
     bool inMenu = false;       // Live-verified visibility in application launcher
     QString menuCategory;      // Resolved XDG Main Category (e.g. "Development", "Office")

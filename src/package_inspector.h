@@ -212,8 +212,35 @@ AurExportResult exportAurPackage(const QString &pkgbuildDir,
                                  const QString &homepageUrl = {},
                                  const QString &maintainerHeader = {});
 
-// Scans ELF binaries in an extracted package root using readelf + ldconfig + pacman -Qo
-// to resolve Arch package depends=() and detect any missing shared libraries.
+// Generates a Fedora RPM .spec for converting a Linux archive into a native RPM package.
+QString generateRpmSpecFromArchive(const QString &archiveFilename,
+                                   const ArchiveMetadata &meta,
+                                   const QString &menuCategory = QStringLiteral("Auto (Recommended)"),
+                                   const QString &sourceUrl = {});
+
+// Generates a Fedora RPM .spec for converting a Debian/Ubuntu .deb into a native RPM package.
+QString generateRpmSpecFromDeb(const QString &debFilename,
+                               const DebMetadata &meta,
+                               const QString &sourceUrl = {});
+
+// Generates a Fedora RPM .spec for converting an AppImage into a native RPM package.
+QString generateRpmSpecFromAppImage(const QString &appImageFilename,
+                                    const QString &slug,
+                                    const QString &displayName,
+                                    const QString &version,
+                                    const QString &summary,
+                                    const QString &homepage = {},
+                                    const QString &menuCategory = QStringLiteral("Auto (Recommended)"),
+                                    const QString &sourceUrl = {});
+
+// Injects or updates Requires: lines inside a Fedora RPM .spec string.
+QString injectRequiresIntoRpmSpec(const QString &specText, const QStringList &reqList);
+
+// Lints a Fedora RPM .spec and/or built .rpm using built-in checks + rpmlint (when installed).
+LintReport lintRpmPackage(const QString &specPath, const QString &builtRpmPath = {});
+
+// Scans ELF binaries in an extracted package root using readelf + ldconfig + rpm -qf (or pacman -Qo)
+// to resolve package dependencies and detect any missing shared libraries.
 ElfDependencyReport detectElfDependencies(const QString &rootDir);
 
 // Injects or updates the depends=(...) array inside a PKGBUILD string.

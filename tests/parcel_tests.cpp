@@ -12,6 +12,7 @@
 #include "askpass.h"
 #include "aur_publisher.h"
 #include "backend.h"
+#include "fedora_tools.h"
 #include "manifest.h"
 #include "menu_manager.h"
 #include "package_inspector.h"
@@ -196,8 +197,10 @@ private slots:
         QVERIFY(u.progress >= 0.96);
 
         QCOMPARE(Parsers::formatByteSize(512), QString("512 B"));
-        QCOMPARE(Parsers::formatByteSize(2048), QString("2 KB"));
-        QCOMPARE(Parsers::formatByteSize(5 * 1024 * 1024), QString("5.0 MB"));
+        QCOMPARE(Parsers::formatByteSize(2048), QString("2.0 KiB"));
+        QCOMPARE(Parsers::formatByteSize(5 * 1024 * 1024), QString("5.00 MiB"));
+        QCOMPARE(Parsers::formatByteSize(2048, true), QString("+2.0 KiB"));
+        QCOMPARE(Parsers::formatByteSize(-2048, true), QString("-2.0 KiB"));
     }
 
     void localPackageFileParserHandlesAppImagesAndArchPackages() {
@@ -352,17 +355,21 @@ private slots:
         QVERIFY(QDir().mkpath(binDir));
 
         const QString fakeSudo = binDir + "/sudo";
-        write(fakeSudo, "#!/bin/sh\nexit 0\n");
+        write(fakeSudo,
+              "#!/bin/sh\n"
+              "if [ \"$1\" = \"-n\" ]; then exit 0; fi\n"
+              "if [ \"$1\" = \"-A\" ]; then shift; fi\n"
+              "exec \"$@\"\n");
         QVERIFY(QFile::setPermissions(fakeSudo, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
 
         const QString childPidFile = dir.path() + "/child.pid";
-        const QString fakeYay = binDir + "/yay";
-        write(fakeYay,
+        const QString fakeDnf5 = binDir + "/dnf5";
+        write(fakeDnf5,
               "#!/bin/sh\n"
               "sleep 30 &\n"
               "echo $! > '" + childPidFile.toUtf8() + "'\n"
               "wait\n");
-        QVERIFY(QFile::setPermissions(fakeYay, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QVERIFY(QFile::setPermissions(fakeDnf5, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
 
         const QByteArray oldPath = qgetenv("PATH");
         qputenv("PATH", binDir.toUtf8() + ":" + oldPath);
@@ -370,10 +377,10 @@ private slots:
 
         Backend backend(dir.path(), false);
         QVariantMap item;
-        item.insert("id", "aur:demo");
+        item.insert("id", "repo:demo");
         item.insert("name", "demo");
         item.insert("displayName", "Demo");
-        item.insert("source", "aur");
+        item.insert("source", "repo");
         backend.installApp(item);
 
         QTRY_VERIFY(QFile::exists(childPidFile));
@@ -401,18 +408,10 @@ private slots:
             QCOMPARE(backend.aurKeepMakeDeps(), true);
             QCOMPARE(backend.plainTextLog(), true);
 
-            const QStringList defaultArgs = backend.buildYayArgs("antigravity", true, true);
-            QCOMPARE(defaultArgs, QStringList({
-                "--sudoflags", "-A",
-                "-S", "--noconfirm", "--needed",
-                "--answerclean", "None",
-                "--answerdiff", "None",
-                "--answeredit", "None",
-                "--answerupgrade", "None",
-                "--noremovemake",
-                "--color", "never",
-                "--", "aur/antigravity"
-            }));
+            const QStringList defaultArgs = backend.buildDnfArgs("install", {"ripgrep"});
+            QVERIFY(defaultArgs.contains("install"));
+            QVERIFY(defaultArgs.contains("-y"));
+            QVERIFY(defaultArgs.contains("ripgrep"));
 
             backend.setAurCleanBuild(true);
             backend.setAurSkipDiff(false);
@@ -420,14 +419,15 @@ private slots:
             backend.setAurSkipUpgradeMenu(false);
             backend.setAurKeepMakeDeps(false);
             backend.setPlainTextLog(false);
+            backend.setSkipFlatpakUpdates(true);
+            backend.setSkipAppImageUpdates(true);
+            backend.setDnfBestAvailable(true);
+            backend.setDnfSkipBroken(true);
 
-            const QStringList customArgs = backend.buildYayArgs("antigravity", false, false);
-            QCOMPARE(customArgs, QStringList({
-                "-S", "--noconfirm",
-                "--answerclean", "All",
-                "--removemake",
-                "--", "aur/antigravity"
-            }));
+            const QStringList customArgs = backend.buildDnfArgs("upgrade", {"ripgrep"});
+            QVERIFY(customArgs.contains("--best"));
+            QVERIFY(customArgs.contains("--skip-broken"));
+            QVERIFY(!customArgs.contains("--setopt=color=never"));
         }
 
         // Reload in a fresh Backend instance to confirm settings.json persistence.
@@ -438,6 +438,10 @@ private slots:
         QCOMPARE(reloaded.aurSkipUpgradeMenu(), false);
         QCOMPARE(reloaded.aurKeepMakeDeps(), false);
         QCOMPARE(reloaded.plainTextLog(), false);
+        QCOMPARE(reloaded.skipFlatpakUpdates(), true);
+        QCOMPARE(reloaded.skipAppImageUpdates(), true);
+        QCOMPARE(reloaded.dnfBestAvailable(), true);
+        QCOMPARE(reloaded.dnfSkipBroken(), true);
 
         reloaded.resetAurOptions();
         QCOMPARE(reloaded.aurCleanBuild(), false);
@@ -448,29 +452,33 @@ private slots:
         QCOMPARE(reloaded.plainTextLog(), true);
     }
 
-    void yayProcessReceivesConfiguredFlagsClosedStdinAndStripsAnsi() {
+    void dnfProcessReceivesConfiguredFlagsClosedStdinAndStripsAnsi() {
         QTemporaryDir dir;
         const QString binDir = dir.path() + "/bin";
         QVERIFY(QDir().mkpath(binDir));
 
         const QString fakeSudo = binDir + "/sudo";
-        write(fakeSudo, "#!/bin/sh\nexit 0\n");
+        write(fakeSudo,
+              "#!/bin/sh\n"
+              "if [ \"$1\" = \"-n\" ]; then exit 0; fi\n"
+              "if [ \"$1\" = \"-A\" ]; then shift; fi\n"
+              "exec \"$@\"\n");
         QVERIFY(QFile::setPermissions(fakeSudo, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
 
-        const QString fakePacman = binDir + "/pacman";
-        write(fakePacman, "#!/bin/sh\necho 'demo 1.0.0-1'\n");
-        QVERIFY(QFile::setPermissions(fakePacman, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        const QString fakeRpm = binDir + "/rpm";
+        write(fakeRpm, "#!/bin/sh\necho 'demo\t1.0.0-1.fc45'\n");
+        QVERIFY(QFile::setPermissions(fakeRpm, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
 
-        const QString argsFile = dir.path() + "/yay_args.txt";
-        const QString fakeYay = binDir + "/yay";
-        write(fakeYay,
+        const QString argsFile = dir.path() + "/dnf_args.txt";
+        const QString fakeDnf5 = binDir + "/dnf5";
+        write(fakeDnf5,
               "#!/bin/sh\n"
+              "if [ \"$1\" != \"install\" ]; then exit 0; fi\n"
               "printf '%s\\n' \"$@\" > '" + argsFile.toUtf8() + "'\n"
-              "printf '\\033[1m(1/1) Downloaded PKGBUILD: demo\\033[0m\\n'\n"
-              // Reading stdin must return immediately (EOF from /dev/null) rather than hanging.
+              "printf '\\033[1m[1/1] Installing demo-1.0.0-1.fc45.x86_64\\033[0m\\n'\n"
               "read line || true\n"
               "exit 0\n");
-        QVERIFY(QFile::setPermissions(fakeYay, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QVERIFY(QFile::setPermissions(fakeDnf5, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
 
         const QByteArray oldPath = qgetenv("PATH");
         qputenv("PATH", binDir.toUtf8() + ":" + oldPath);
@@ -478,10 +486,10 @@ private slots:
 
         Backend backend(dir.path(), false);
         QVariantMap item;
-        item.insert("id", "aur:demo");
+        item.insert("id", "repo:demo");
         item.insert("name", "demo");
         item.insert("displayName", "Demo");
-        item.insert("source", "aur");
+        item.insert("source", "repo");
         backend.installApp(item);
 
         QTRY_VERIFY(!backend.busy());
@@ -490,35 +498,45 @@ private slots:
         QFile f(argsFile);
         QVERIFY(f.open(QIODevice::ReadOnly));
         const QString recorded = QString::fromUtf8(f.readAll());
-        QVERIFY(recorded.contains("--answerclean\nNone\n"));
-        QVERIFY(recorded.contains("--answerdiff\nNone\n"));
-        QVERIFY(recorded.contains("--answeredit\nNone\n"));
-        QVERIFY(recorded.contains("--answerupgrade\nNone\n"));
-        QVERIFY(recorded.contains("--noremovemake\n"));
-        QVERIFY(recorded.contains("--color\nnever\n"));
-        QVERIFY(backend.activityLog().contains("(1/1) Downloaded PKGBUILD: demo"));
+        QVERIFY(recorded.contains("install\n"));
+        QVERIFY(recorded.contains("-y\n"));
+        QVERIFY(recorded.contains("demo\n"));
+        QVERIFY(backend.activityLog().contains("[1/1] Installing demo-1.0.0-1.fc45.x86_64"));
         QVERIFY(!backend.activityLog().contains("\x1b["));
     }
 
     void themeFallsBack() {
         QTemporaryDir dir;
+        const QByteArray oldCfg = qgetenv("XDG_CONFIG_HOME");
+        qputenv("XDG_CONFIG_HOME", dir.path().toUtf8());
+        const auto restoreCfg = qScopeGuard([&]() { qputenv("XDG_CONFIG_HOME", oldCfg); });
+
         Theme theme(dir.path());
-        QCOMPARE(theme.accent(), QString("#FFD60A"));
-        QCOMPARE(theme.accentForeground(), QString("black"));
+        QVERIFY(!theme.accent().isEmpty());
+        QVERIFY(theme.accent().startsWith('#'));
+        QVERIFY(theme.availablePresets().contains("fedora-dark"));
+        QVERIFY(theme.availablePresets().contains("tokyo-night"));
     }
 
     void themeReadsAccent() {
         QTemporaryDir dir;
+        const QByteArray oldCfg = qgetenv("XDG_CONFIG_HOME");
+        qputenv("XDG_CONFIG_HOME", dir.path().toUtf8());
+        const auto restoreCfg = qScopeGuard([&]() { qputenv("XDG_CONFIG_HOME", oldCfg); });
         QDir(dir.path()).mkpath("theme");
         write(dir.path() + "/theme/colors.toml", "accent = \"#112233\"\n");
 
         Theme theme(dir.path());
         QCOMPARE(theme.accent(), QString("#112233"));
-        QCOMPARE(theme.accentForeground(), QString("white"));
+        QCOMPARE(theme.accentForeground(), QString("#f8fafc"));
     }
 
     void themeFollowsHyprlandRounding() {
         QTemporaryDir dir;
+        const QByteArray oldCfg = qgetenv("XDG_CONFIG_HOME");
+        qputenv("XDG_CONFIG_HOME", dir.path().toUtf8());
+        const auto restoreCfg = qScopeGuard([&]() { qputenv("XDG_CONFIG_HOME", oldCfg); });
+
         const QString response = dir.filePath("response.json"), command = dir.filePath("hyprctl");
         write(command, "#!/bin/sh\ncat '" + response.toUtf8() + "'\n");
         QVERIFY(QFile::setPermissions(command, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
@@ -885,20 +903,19 @@ private slots:
     }
 
     void searchResultRankingAndInstallability() {
-        SearchResult omarchyRepo;
-        omarchyRepo.name = "obsidian";
-        omarchyRepo.displayName = "obsidian";
-        omarchyRepo.source = "repo";
-        omarchyRepo.kind = "repo";
-        omarchyRepo.repository = "omarchy";
+        SearchResult fedoraRepo;
+        fedoraRepo.name = "obsidian";
+        fedoraRepo.displayName = "obsidian";
+        fedoraRepo.source = "repo";
+        fedoraRepo.kind = "repo";
+        fedoraRepo.repository = "fedora";
 
-        SearchResult aurBin;
-        aurBin.name = "obsidian-bin";
-        aurBin.displayName = "obsidian-bin";
-        aurBin.source = "aur";
-        aurBin.kind = "aur";
-        aurBin.repository = "aur";
-        aurBin.votesOrStars = 120;
+        SearchResult coprPkg;
+        coprPkg.name = "obsidian";
+        coprPkg.displayName = "obsidian";
+        coprPkg.source = "copr";
+        coprPkg.kind = "copr";
+        coprPkg.repository = "copr:user/obsidian";
 
         SearchResult flatpak;
         flatpak.name = "Obsidian";
@@ -921,30 +938,30 @@ private slots:
                                   ? "Obsidian-1.6.0-arm64.AppImage"
                                   : "Obsidian-1.6.0-x86_64.AppImage";
 
-        SearchResult missingYayAur;
-        missingYayAur.name = "obsidian";
-        missingYayAur.displayName = "obsidian";
-        missingYayAur.source = "aur";
-        missingYayAur.kind = "aur";
+        SearchResult missingCopr;
+        missingCopr.name = "obsidian";
+        missingCopr.displayName = "obsidian";
+        missingCopr.source = "copr";
+        missingCopr.kind = "copr";
 
-        Parsers::evaluateAndRankSearchResult(omarchyRepo, "obsidian", true, true, true);
-        Parsers::evaluateAndRankSearchResult(aurBin, "obsidian", true, true, true);
+        Parsers::evaluateAndRankSearchResult(fedoraRepo, "obsidian", true, true, true);
+        Parsers::evaluateAndRankSearchResult(coprPkg, "obsidian", true, true, true);
         Parsers::evaluateAndRankSearchResult(flatpak, "obsidian", true, true, true);
         Parsers::evaluateAndRankSearchResult(webPage, "obsidian", true, true, true);
         Parsers::evaluateAndRankSearchResult(wrongArch, "obsidian", true, true, true);
-        Parsers::evaluateAndRankSearchResult(missingYayAur, "obsidian", false, true, true);
+        Parsers::evaluateAndRankSearchResult(missingCopr, "obsidian", false, true, true);
 
-        QVERIFY(omarchyRepo.installable);
-        QVERIFY(aurBin.installable);
+        QVERIFY(fedoraRepo.installable);
+        QVERIFY(coprPkg.installable);
         QVERIFY(flatpak.installable);
         QVERIFY(webPage.installable);
         QVERIFY(!wrongArch.installable);
         QVERIFY(!wrongArch.unavailableReason.isEmpty());
-        QVERIFY(!missingYayAur.installable);
-        QVERIFY(missingYayAur.unavailableReason.contains("yay"));
+        QVERIFY(!missingCopr.installable);
+        QVERIFY(missingCopr.unavailableReason.contains("copr"));
 
-        QVERIFY(omarchyRepo.installScore > aurBin.installScore);
-        QVERIFY(aurBin.installScore > flatpak.installScore);
+        QVERIFY(fedoraRepo.installScore > coprPkg.installScore);
+        QVERIFY(coprPkg.installScore > flatpak.installScore);
         QVERIFY(flatpak.installScore > webPage.installScore);
         QVERIFY(webPage.installScore > wrongArch.installScore);
         QVERIFY(wrongArch.installScore < 0);
@@ -1198,6 +1215,233 @@ private slots:
         QVERIFY(!MenuManager::isWaylandFlagEnabled(dfPath));
         QCOMPARE(MenuManager::parseDesktopFile(dfPath).value("Exec"),
                  QString("\"/opt/demo/app\" %U"));
+    }
+
+    void fedoraDnfCoprHistoryVersionlockAndFwupdParsers() {
+        // 1. dnf5 repoquery TSV parser
+        const QString rqOut =
+            "ripgrep\t14.1.1-2.fc45\tx86_64\tfedora\tLine oriented search tool\thttps://github.com/BurntSushi/ripgrep\n"
+            "vlc\t3.0.21-3.fc45\tx86_64\trpmfusion-free\tCross-platform media player\thttps://www.videolan.org\n";
+        const auto rq = Parsers::parseDnfRepoquery(rqOut);
+        QCOMPARE(rq.size(), 2);
+        QCOMPARE(rq[0].id, QString("repo:ripgrep"));
+        QCOMPARE(rq[0].version, QString("14.1.1-2.fc45"));
+        QCOMPARE(rq[0].repository, QString("fedora"));
+        QCOMPARE(rq[0].url, QString("https://github.com/BurntSushi/ripgrep"));
+        QCOMPARE(rq[1].repository, QString("rpmfusion-free"));
+
+        // 2. Fedora COPR API v3 search JSON parser
+        const QByteArray coprJson =
+            R"({"items":[{"full_name":"atim/starship","name":"starship","ownername":"atim","description":"Cross-shell prompt","homepage":"https://starship.rs"}]})";
+        QString err;
+        const auto copr = Parsers::parseCoprSearchJson(coprJson, &err);
+        QVERIFY(err.isEmpty());
+        QCOMPARE(copr.size(), 1);
+        QCOMPARE(copr[0].source, QString("copr"));
+        QCOMPARE(copr[0].id, QString("copr:atim/starship"));
+        QCOMPARE(copr[0].repository, QString("copr:atim/starship"));
+
+        // 3. rpm -qa TSV parser
+        const auto rpms = Parsers::parseRpmInstalled("ripgrep\t14.1.0-1.fc45\nfirefox\t134.0-1.fc45\n");
+        QCOMPARE(rpms.value("ripgrep"), QString("14.1.0-1.fc45"));
+        QCOMPARE(rpms.value("firefox"), QString("134.0-1.fc45"));
+
+        // 4. dnf check-upgrade parser
+        const auto upds = Parsers::parseDnfCheckUpgrade(
+            "ripgrep.x86_64    14.1.1-2.fc45    updates\n"
+            "firefox.x86_64    135.0-1.fc45     updates\n");
+        QCOMPARE(upds.value("ripgrep"), QString("14.1.1-2.fc45"));
+        QCOMPARE(upds.value("firefox"), QString("135.0-1.fc45"));
+
+        // 5. dnf repolist --all parser
+        const auto repos = Parsers::parseDnfRepolist(
+            "repo id                                   repo name                                      status\n"
+            "fedora                                    Fedora 45 - x86_64                             enabled\n"
+            "rpmfusion-free                            RPM Fusion for Fedora 45 - Free                enabled\n"
+            "copr:copr.fedorainfracloud.org:atim:starship Copr repo for starship                      disabled\n");
+        QCOMPARE(repos.size(), 3);
+        QCOMPARE(repos[0].id, QString("fedora"));
+        QCOMPARE(repos[0].enabled, true);
+        QCOMPARE(repos[1].isRpmFusion, true);
+        QCOMPARE(repos[2].isCopr, true);
+        QCOMPARE(repos[2].enabled, false);
+
+        // 6. dnf history list parser
+        const auto hist = Parsers::parseDnfHistoryList(
+            "ID Command line                         Date and time       Action(s) Altered\n"
+            "12 dnf5 install -y ripgrep              2026-12-11 10:15:00 Install         1\n"
+            "11 dnf5 upgrade -y                      2026-12-10 08:00:00 Upgrade         4\n");
+        QCOMPARE(hist.size(), 2);
+        QCOMPARE(hist[0].id, 12);
+        QVERIFY(hist[0].commandLine.contains("ripgrep"));
+        QCOMPARE(hist[0].alteredCount, 1);
+
+        // 7. dnf versionlock list parser
+        const auto locks = Parsers::parseVersionlockList(
+            "# Added locks on 2026-12-11\n"
+            "Package name: firefox\n"
+            "evr = 134.0-1.fc45\n"
+            "0:ripgrep-14.1.0-1.fc45.*\n");
+        QVERIFY(locks.contains("firefox"));
+        QVERIFY(locks.contains("ripgrep"));
+
+        // 8. downgrade candidate parser
+        const auto cands = Parsers::parseDowngradeCandidates(
+            "firefox\t134.0-1.fc45\tx86_64\tfedora\tfirefox-134.0-1.fc45.x86_64\n"
+            "firefox\t133.0-1.fc45\tx86_64\tfedora\tfirefox-133.0-1.fc45.x86_64\n"
+            "firefox\t135.0-1.fc45\tx86_64\tupdates\tfirefox-135.0-1.fc45.x86_64\n",
+            "134.0-1.fc45");
+        QCOMPARE(cands.size(), 1);
+        QCOMPARE(cands[0].version, QString("133.0-1.fc45"));
+
+        // 9. fwupdmgr JSON parser
+        const QByteArray fwJson =
+            R"({"Devices":[{"DeviceId":"dev123","Name":"System Firmware","Vendor":"Lenovo","Version":"1.10","Plugin":"uefi_capsule","Flags":["updatable"],"Releases":[{"Version":"1.12","Description":"Security fix"}]}]})";
+        const auto devs = Parsers::parseFwupdDevicesJson(fwJson, &err);
+        QVERIFY(err.isEmpty());
+        QCOMPARE(devs.size(), 1);
+        QCOMPARE(devs[0].name, QString("System Firmware"));
+        QCOMPARE(devs[0].currentVersion, QString("1.10"));
+        QCOMPARE(devs[0].latestVersion, QString("1.12"));
+        QCOMPARE(devs[0].updateAvailable, true);
+    }
+
+    void fedoraRpmSpecGenerationAndLinting() {
+        const QString aiSpec = PackageInspector::generateRpmSpecFromAppImage(
+            "Notes-1.5.0-x86_64.AppImage", "notes", "Notes", "1.5.0",
+            "Markdown notes", "https://example.org/notes", "Office");
+        QVERIFY(aiSpec.contains("Name:           notes"));
+        QVERIFY(aiSpec.contains("Version:        1.5.0"));
+        QVERIFY(aiSpec.contains("--appimage-extract"));
+        QVERIFY(aiSpec.contains("Categories=Office;"));
+
+        const QString withReqs = PackageInspector::injectRequiresIntoRpmSpec(aiSpec, {"glibc", "gtk3"});
+        QVERIFY(withReqs.contains("Requires:       glibc"));
+        QVERIFY(withReqs.contains("Requires:       gtk3"));
+
+        QTemporaryDir td;
+        const QString goodSpec = td.filePath("notes.spec");
+        write(goodSpec, withReqs.toUtf8());
+        const auto goodLint = PackageInspector::lintRpmPackage(goodSpec);
+        QVERIFY2(goodLint.ok, qPrintable(goodLint.errors.join("; ")));
+
+        const QString badSpec = td.filePath("bad.spec");
+        write(badSpec, "Name: bad\nExec=\"/opt/bad/app\" %%U\n");
+        const auto badLint = PackageInspector::lintRpmPackage(badSpec);
+        QVERIFY(!badLint.ok);
+        QVERIFY(!badLint.errors.isEmpty());
+    }
+
+    void fedoraConfigDiffsScanner() {
+        QTemporaryDir etcDir;
+        QVERIFY(QDir().mkpath(etcDir.path() + "/dnf"));
+        write(etcDir.path() + "/dnf/dnf.conf", "[main]\nmax_parallel_downloads=10\n");
+        write(etcDir.path() + "/dnf/dnf.conf.rpmnew", "[main]\nmax_parallel_downloads=3\n");
+        write(etcDir.path() + "/hosts", "127.0.0.1 localhost\n");
+        write(etcDir.path() + "/hosts.rpmsave", "127.0.0.1 localhost old\n");
+
+        const auto diffs = FedoraTools::scanRpmConfigDiffs(etcDir.path(), 20);
+        QCOMPARE(diffs.size(), 2);
+        QStringList kinds;
+        for (const auto &d : diffs) {
+            kinds.append(d.kind);
+            QVERIFY(!d.diffText.isEmpty());
+        }
+        QVERIFY(kinds.contains("rpmnew"));
+        QVERIFY(kinds.contains("rpmsave"));
+    }
+
+    void themePresetsAndRadiusPersistence() {
+        QTemporaryDir cfgDir;
+        const QByteArray oldCfg = qgetenv("XDG_CONFIG_HOME");
+        qputenv("XDG_CONFIG_HOME", cfgDir.path().toUtf8());
+        const auto restoreCfg = qScopeGuard([&]() { qputenv("XDG_CONFIG_HOME", oldCfg); });
+
+        {
+            Theme t(cfgDir.path());
+            t.setPreset("fedora-light");
+            QCOMPARE(t.preset(), QString("fedora-light"));
+            QCOMPARE(t.isDark(), false);
+            QCOMPARE(t.accent(), QString("#3c6eb4"));
+
+            t.setPreset("catppuccin");
+            QCOMPARE(t.isDark(), true);
+            QCOMPARE(t.accent(), QString("#89b4fa"));
+
+            t.setRadius(10);
+            QCOMPARE(t.radius(), 10);
+        }
+
+        // Reload persisted theme config from XDG_CONFIG_HOME/parcel/theme.json
+        Theme reloaded(cfgDir.path());
+        QCOMPARE(reloaded.preset(), QString("catppuccin"));
+        QCOMPARE(reloaded.radius(), 10);
+    }
+
+    void menuManagerLaunchOptionsRoundTrip() {
+        QTemporaryDir dfDir;
+        const QString dfPath = dfDir.filePath("demo.desktop");
+        write(dfPath, "[Desktop Entry]\nType=Application\nName=Demo\nExec=\"/opt/demo/app\" %U\nCategories=Utility;\n");
+
+        const auto res = MenuManager::setLaunchOptions(
+            dfPath, "MOZ_ENABLE_WAYLAND=1 ELECTRON_OZONE_PLATFORM_HINT=auto", "--disable-gpu",
+            dfDir.path(), false);
+        QVERIFY2(res.ok, qPrintable(res.error));
+        const auto parsed = MenuManager::parseDesktopFile(dfPath);
+        QVERIFY(parsed.value("Exec").startsWith("env MOZ_ENABLE_WAYLAND=1 ELECTRON_OZONE_PLATFORM_HINT=auto "));
+        QVERIFY(parsed.value("Exec").contains("--disable-gpu"));
+        QVERIFY(parsed.value("Exec").endsWith("%U"));
+
+        // Clearing options restores clean base Exec
+        const auto cleared = MenuManager::setLaunchOptions(dfPath, "", "", dfDir.path(), false);
+        QVERIFY2(cleared.ok, qPrintable(cleared.error));
+        QCOMPARE(MenuManager::parseDesktopFile(dfPath).value("Exec"), QString("\"/opt/demo/app\" %U"));
+    }
+
+    void selectiveBatchUpdatesAndExplicitFilter() {
+        QTemporaryDir dataDir;
+        Manifest m(dataDir.path());
+
+        ParcelApp a1;
+        a1.id = "repo:ripgrep";
+        a1.name = "ripgrep";
+        a1.source = "repo";
+        a1.installedVersion = "14.1.0-1.fc45";
+        a1.latestVersion = "14.1.1-2.fc45";
+        a1.updateAvailable = true;
+        a1.selectedForUpdate = true;
+        a1.explicitInstall = true;
+
+        ParcelApp a2;
+        a2.id = "repo:helper-dep";
+        a2.name = "helper-dep";
+        a2.source = "repo";
+        a2.installedVersion = "1.0-1.fc45";
+        a2.latestVersion = "1.1-1.fc45";
+        a2.updateAvailable = true;
+        a2.selectedForUpdate = true;
+        a2.explicitInstall = false;
+
+        m.upsert(a1);
+        m.upsert(a2);
+        QVERIFY(m.save());
+
+        Backend backend(dataDir.path(), false);
+        QCOMPARE(backend.installedCount(), 2);
+        QCOMPARE(backend.selectedUpdateCount(), 2);
+
+        backend.toggleAppUpdateSelected("repo:helper-dep", false);
+        QCOMPARE(backend.selectedUpdateCount(), 1);
+
+        backend.selectAllUpdates(false);
+        QCOMPARE(backend.selectedUpdateCount(), 0);
+
+        backend.selectAllUpdates(true);
+        QCOMPARE(backend.selectedUpdateCount(), 2);
+
+        backend.setExplicitOnlyFilter(true);
+        QCOMPARE(backend.installedApps().size(), 1);
+        QCOMPARE(backend.installedApps().first().toMap().value("id").toString(), QString("repo:ripgrep"));
     }
 
 private:

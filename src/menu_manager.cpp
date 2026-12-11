@@ -821,6 +821,112 @@ MenuEntryResult setWaylandFlag(const QString &desktopPath,
     return res;
 }
 
+MenuEntryResult setLaunchOptions(const QString &desktopPath,
+                                 const QString &envVars,
+                                 const QString &extraArgs,
+                                 const QString &userAppsDir,
+                                 bool refreshCache) {
+    MenuEntryResult res;
+    if (desktopPath.isEmpty() || !QFileInfo::exists(desktopPath)) {
+        res.error = QStringLiteral("Launcher entry not found");
+        return res;
+    }
+
+    QFile in(desktopPath);
+    if (!in.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        res.error = QString("Could not read %1").arg(desktopPath);
+        return res;
+    }
+    const QString raw = QString::fromUtf8(in.readAll());
+    in.close();
+
+    const QString appsDir = userAppsDir.isEmpty() ? defaultUserAppsDir() : userAppsDir;
+    if (!QDir().mkpath(appsDir)) {
+        res.error = QString("Could not create %1").arg(appsDir);
+        return res;
+    }
+    const QString dest = isUserDesktopEntry(desktopPath, appsDir)
+                             ? desktopPath
+                             : QDir(appsDir).filePath(QFileInfo(desktopPath).fileName());
+
+    // Sanitize envVars to valid KEY=VAL tokens (no newlines or shell injections).
+    QStringList envTokens;
+    static const QRegularExpression envTokRe(R"(^[A-Za-z_][A-Za-z0-9_]*=[^\s;&|`$<>]+$)");
+    for (const QString &tok : envVars.trimmed().split(QRegularExpression(R"(\s+)"), Qt::SkipEmptyParts)) {
+        if (envTokRe.match(tok).hasMatch())
+            envTokens.append(tok);
+    }
+    QString cleanArgs = extraArgs;
+    cleanArgs.replace('\n', ' ').replace('\r', ' ');
+    cleanArgs = cleanArgs.trimmed();
+
+    QStringList outLines;
+    bool inDesktopSection = false;
+    bool wroteBaseKey = false;
+    QString baseExec;
+    for (const QString &line : raw.split('\n')) {
+        if (line.startsWith("X-Parcel-BaseExec=")) {
+            baseExec = line.mid(18).trimmed();
+            break;
+        }
+    }
+
+    for (const QString &line : raw.split('\n')) {
+        const QString trimmed = line.trimmed();
+        if (trimmed.startsWith('['))
+            inDesktopSection = (trimmed == QLatin1String("[Desktop Entry]"));
+
+        if (inDesktopSection && line.startsWith("X-Parcel-BaseExec=")) {
+            outLines.append("X-Parcel-BaseExec=" + baseExec);
+            wroteBaseKey = true;
+            continue;
+        }
+
+        if (inDesktopSection && line.startsWith("Exec=")) {
+            QString cur = line.mid(5).trimmed();
+            if (baseExec.isEmpty())
+                baseExec = cur;
+            QString built = baseExec;
+            if (!cleanArgs.isEmpty()) {
+                static const QRegularExpression fieldRe(R"(\s+%[UuFf]\b)");
+                const auto m = fieldRe.match(built);
+                if (m.hasMatch())
+                    built.insert(m.capturedStart(), " " + cleanArgs);
+                else
+                    built += " " + cleanArgs;
+            }
+            if (!envTokens.isEmpty()) {
+                built = QString("env %1 %2").arg(envTokens.join(' '), built);
+            }
+            outLines.append("Exec=" + built.trimmed());
+            continue;
+        }
+        outLines.append(line);
+    }
+
+    if (!wroteBaseKey && !baseExec.isEmpty())
+        outLines.append("X-Parcel-BaseExec=" + baseExec);
+
+    QString payload = outLines.join('\n');
+    if (!payload.endsWith('\n'))
+        payload.append('\n');
+
+    QSaveFile f(dest);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate) ||
+        f.write(payload.toUtf8()) < 0 || !f.commit()) {
+        res.error = QString("Could not write %1").arg(dest);
+        return res;
+    }
+    QFile::setPermissions(dest, QFile::ReadOwner | QFile::WriteOwner | QFile::ReadGroup | QFile::ReadOther);
+    if (refreshCache)
+        refreshDesktopCaches();
+
+    res.ok = true;
+    res.desktopPath = dest;
+    res.category = checkMenuVisibility(dest).mainCategory;
+    return res;
+}
+
 void refreshDesktopCaches() {
     const QString userApps = defaultUserAppsDir();
     const QString userIcons = QDir::homePath() + "/.local/share/icons/hicolor";
