@@ -199,8 +199,8 @@ ApplicationWindow {
                 win.selectedInstalledIndex = Math.max(0, backend.installedApps.length - 1)
         }
         function onSearchResultsChanged() {
-            if (win.selectedSearchIndex >= backend.searchResults.length)
-                win.selectedSearchIndex = Math.max(0, backend.searchResults.length - 1)
+            if (win.selectedSearchIndex >= backend.searchResultsCount)
+                win.selectedSearchIndex = Math.max(0, backend.searchResultsCount - 1)
         }
         function onDownloadsChanged() {
             if (win.selectedDownloadIndex >= backend.downloadPackages.length)
@@ -244,7 +244,7 @@ ApplicationWindow {
             if (win.activeTab === 0)
                 win.selectedInstalledIndex = Math.min(Math.max(0, backend.installedApps.length - 1), win.selectedInstalledIndex + 1)
             else if (win.activeTab === 1)
-                win.selectedSearchIndex = Math.min(Math.max(0, backend.searchResults.length - 1), win.selectedSearchIndex + 1)
+                win.selectedSearchIndex = Math.min(Math.max(0, backend.searchResultsCount - 1), win.selectedSearchIndex + 1)
             else
                 win.selectedDownloadIndex = Math.min(Math.max(0, backend.downloadPackages.length - 1), win.selectedDownloadIndex + 1)
         }
@@ -1669,8 +1669,8 @@ ApplicationWindow {
                                     Item { Layout.fillWidth: true }
 
                                     Label {
-                                        visible: !backend.searching && (backend.searchQuery.length > 0 || backend.searchResults.length > 0)
-                                        text: qsTr("%n results", "", backend.searchResults.length)
+                                        visible: !backend.searching && (backend.searchQuery.length > 0 || backend.searchResultsCount > 0)
+                                        text: qsTr("%n results", "", backend.searchResultsCount)
                                         color: "#828294"
                                         font.pixelSize: 12
                                     }
@@ -1688,7 +1688,7 @@ ApplicationWindow {
 
                         // Loading indicator
                         Item {
-                            visible: backend.searching && backend.searchResults.length === 0
+                            visible: backend.searching && backend.searchResultsCount === 0
                             Layout.fillWidth: true
                             Layout.fillHeight: true
 
@@ -1709,7 +1709,7 @@ ApplicationWindow {
 
                         // Initial search guide
                         Item {
-                            visible: !backend.searching && backend.searchQuery.length === 0 && backend.searchResults.length === 0
+                            visible: !backend.searching && backend.searchQuery.length === 0 && backend.searchResultsCount === 0
                             Layout.fillWidth: true
                             Layout.fillHeight: true
 
@@ -1780,7 +1780,7 @@ ApplicationWindow {
 
                         // No results state
                         Item {
-                            visible: !backend.searching && backend.searchQuery.length > 0 && backend.searchResults.length === 0
+                            visible: !backend.searching && backend.searchQuery.length > 0 && backend.searchResultsCount === 0
                             Layout.fillWidth: true
                             Layout.fillHeight: true
 
@@ -1805,7 +1805,7 @@ ApplicationWindow {
 
                         // Master-Detail results
                         RowLayout {
-                            visible: backend.searchResults.length > 0
+                            visible: backend.searchResultsCount > 0
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             spacing: 0
@@ -1871,7 +1871,7 @@ ApplicationWindow {
                                                 }
 
                                                 Rectangle {
-                                                    visible: isInstallable && index === 0 && backend.searchResults.length > 1 && modelData.kind !== "webpage"
+                                                    visible: isInstallable && index === 0 && backend.searchResultsCount > 1 && modelData.kind !== "webpage"
                                                     implicitWidth: bestTagLbl.implicitWidth + 10
                                                     implicitHeight: 19
                                                     radius: Math.min(4, theme.radius)

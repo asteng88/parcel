@@ -2,8 +2,10 @@
 
 #include <QColor>
 #include <QDBusConnection>
-#include <QDBusInterface>
-#include <QDBusReply>
+#include <QDBusMessage>
+#include <QDBusPendingCall>
+#include <QDBusPendingCallWatcher>
+#include <QDBusPendingReply>
 #include <QDBusVariant>
 #include <QDir>
 #include <QFile>
@@ -172,26 +174,39 @@ void Theme::setRadius(int radius) {
 void Theme::readDesktopPortal() {
     if (qEnvironmentVariable("QT_QPA_PLATFORM") == "offscreen")
         return;
-    QDBusInterface portal(
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected())
+        return;
+
+    QDBusMessage msg = QDBusMessage::createMethodCall(
         QStringLiteral("org.freedesktop.portal.Desktop"),
         QStringLiteral("/org/freedesktop/portal/desktop"),
         QStringLiteral("org.freedesktop.portal.Settings"),
-        QDBusConnection::sessionBus());
-    if (!portal.isValid())
-        return;
+        QStringLiteral("Read"));
+    msg << QStringLiteral("org.freedesktop.appearance")
+        << QStringLiteral("color-scheme");
 
-    QDBusReply<QVariant> schemeReply = portal.call(
-        QStringLiteral("Read"),
-        QStringLiteral("org.freedesktop.appearance"),
-        QStringLiteral("color-scheme"));
-    if (schemeReply.isValid()) {
-        QVariant inner = schemeReply.value();
+    // Asynchronous non-blocking call with short 1.5s timeout so missing/slow portals (e.g. WSL) never stall startup.
+    QDBusPendingCall pending = bus.asyncCall(msg, 1500);
+    auto *watcher = new QDBusPendingCallWatcher(pending, this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
+        watcher->deleteLater();
+        QDBusPendingReply<QVariant> reply = *watcher;
+        if (!reply.isValid())
+            return;
+        QVariant inner = reply.value();
         if (inner.canConvert<QDBusVariant>())
             inner = inner.value<QDBusVariant>().variant();
-        // 1 = prefer dark, 2 = prefer light, 0 = no preference (default dark)
         const uint val = inner.toUInt();
-        m_portalDark = (val != 2);
-    }
+        const bool darkNow = (val != 2);
+        if (darkNow != m_portalDark) {
+            m_portalDark = darkNow;
+            if (m_preset == "system") {
+                applyPalette();
+                emit changed();
+            }
+        }
+    });
 }
 
 void Theme::applyPalette() {

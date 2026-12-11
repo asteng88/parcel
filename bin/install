@@ -5,6 +5,7 @@ ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 VERSION="$(sed -n 's/^Version:[[:space:]]*//p' "$ROOT/rpm/parcel.spec" | head -n1)"
 TOPDIR="$ROOT/build/rpmbuild"
 
+rm -rf "$TOPDIR/RPMS" "$TOPDIR/BUILD" "$TOPDIR/BUILDROOT"
 mkdir -p "$TOPDIR/BUILD" "$TOPDIR/RPMS" "$TOPDIR/SOURCES" "$TOPDIR/SPECS" "$TOPDIR/SRPMS"
 tar --exclude='.git' --exclude='build' -czf "$TOPDIR/SOURCES/parcel-${VERSION}.tar.gz" \
     --transform "s,^\.,parcel-${VERSION}," -C "$ROOT" .
@@ -19,4 +20,7 @@ fi
 
 echo "Built native Fedora RPM: $RPM_FILE"
 DNF="$(command -v dnf5 || command -v dnf)"
+if rpm -q "$(rpm -qp --qf '%{NEVRA}' "$RPM_FILE")" >/dev/null 2>&1; then
+    exec sudo "$DNF" reinstall -y "$@" "$RPM_FILE"
+fi
 exec sudo "$DNF" install -y "$@" "$RPM_FILE"

@@ -14,11 +14,14 @@ Item {
 
     onVisibleChanged: {
         if (visible) {
-            backend.refreshMaintenanceInfo()
-            if (backend.repositories.length === 0)
+            if (root.subTab === 0 && backend.repositories.length === 0)
                 backend.refreshRepositories()
-            if (backend.dnfHistory.length === 0)
+            else if (root.subTab === 1 && backend.dnfHistory.length === 0)
                 backend.refreshDnfHistory()
+            else if (root.subTab === 2 && backend.rpmConfigDiffs.length === 0)
+                backend.refreshRpmConfigDiffs()
+            else if (root.subTab === 3)
+                backend.refreshMaintenanceInfo()
         }
     }
 
@@ -60,10 +63,10 @@ Item {
                         cursorShape: Qt.PointingHandCursor
                         onClicked: {
                             root.subTab = modelData.idx
-                            if (modelData.idx === 0) backend.refreshRepositories()
-                            else if (modelData.idx === 1) backend.refreshDnfHistory()
-                            else if (modelData.idx === 2) backend.refreshRpmConfigDiffs()
-                            else backend.refreshMaintenanceInfo()
+                            if (modelData.idx === 0 && backend.repositories.length === 0) backend.refreshRepositories()
+                            else if (modelData.idx === 1 && backend.dnfHistory.length === 0) backend.refreshDnfHistory()
+                            else if (modelData.idx === 2 && backend.rpmConfigDiffs.length === 0) backend.refreshRpmConfigDiffs()
+                            else if (modelData.idx === 3 && Object.keys(backend.maintenanceInfo).length === 0) backend.refreshMaintenanceInfo()
                         }
                     }
                 }

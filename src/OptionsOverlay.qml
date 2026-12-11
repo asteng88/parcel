@@ -10,7 +10,7 @@ Rectangle {
     signal dismissed()
 
     onVisibleChanged: {
-        if (visible)
+        if (visible && Object.keys(backend.maintenanceInfo).length === 0)
             backend.refreshMaintenanceInfo()
     }
 

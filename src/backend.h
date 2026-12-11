@@ -8,6 +8,7 @@
 #include <QQueue>
 #include <QString>
 #include <QStringList>
+#include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
 
@@ -20,12 +21,12 @@
 
 class QFile;
 class QNetworkReply;
-class QTimer;
 
 class Backend : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantList installedApps READ installedApps NOTIFY installedAppsChanged)
     Q_PROPERTY(QVariantList searchResults READ searchResults NOTIFY searchResultsChanged)
+    Q_PROPERTY(int searchResultsCount READ searchResultsCount NOTIFY searchResultsChanged)
     Q_PROPERTY(QVariantList downloadPackages READ downloadPackages NOTIFY downloadsChanged)
     Q_PROPERTY(int downloadsCount READ downloadsCount NOTIFY downloadsChanged)
     Q_PROPERTY(QString downloadsDir READ downloadsDir NOTIFY downloadsDirChanged)
@@ -95,6 +96,7 @@ public:
 
     QVariantList installedApps() const;
     QVariantList searchResults() const;
+    int searchResultsCount() const { return m_searchResultsCache.size(); }
     QVariantList downloadPackages() const { return m_downloadPackages; }
     int downloadsCount() const { return m_downloadPackages.size(); }
     QString downloadsDir() const { return m_downloadsDir; }
@@ -375,7 +377,14 @@ private:
     void loadSettings();
     void saveSettings() const;
 
+    void notifyInstalledAppsChanged();
     void reconcileSystemState();
+    void applyReconciledState(const QHash<QString, QString> &systemPackages,
+                              const QSet<QString> &versionLocked,
+                              const QSet<QString> &userInstalled,
+                              const QHash<QString, FlatpakInstalledEntry> &flatpaks,
+                              bool hasRpm,
+                              bool hasFlatpak);
     void refreshMenuStatuses();
     void rebuildSearchResults();
     void finishSearchLeg(int generation);
@@ -521,4 +530,21 @@ private:
     bool m_dnfBestAvailable = true;
     bool m_dnfSkipBroken = false;
     bool m_explicitOnlyFilter = false;
+
+    bool m_asyncQueries = false;
+    bool m_cachedFlatpakAvailable = false;
+    bool m_cachedFwupdAvailable = false;
+    QString m_cachedFedoraVersion;
+    mutable QVariantList m_installedAppsCache;
+    mutable bool m_installedAppsCacheDirty = true;
+    QVariantList m_searchResultsCache;
+    QTimer m_downloadsDebounce;
+
+    bool m_reconciling = false;
+    bool m_loadingRepos = false;
+    bool m_loadingHistory = false;
+    bool m_loadingConfigDiffs = false;
+    bool m_loadingMaintenance = false;
+    bool m_loadingFirmware = false;
+    int m_downgradeGeneration = 0;
 };

@@ -48,20 +48,28 @@ bool isDnf5(const QString &dnfBinary) {
 }
 
 QString fedoraReleaseVersion() {
+    static QString cached;
+    if (!cached.isEmpty())
+        return cached;
     QFile f("/etc/os-release");
     if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
         const QString text = QString::fromUtf8(f.readAll());
         static const QRegularExpression verRe(R"re((?m)^VERSION_ID="?(\d+)"?$)re");
-        if (auto m = verRe.match(text); m.hasMatch())
-            return m.captured(1);
+        if (auto m = verRe.match(text); m.hasMatch()) {
+            cached = m.captured(1);
+            return cached;
+        }
     }
     const QString rpm = QStandardPaths::findExecutable("rpm");
     if (!rpm.isEmpty()) {
         const QString out = runSimpleCommand(rpm, {"-E", "%fedora"}, 4000).trimmed();
-        if (!out.isEmpty() && out != "%fedora")
-            return out;
+        if (!out.isEmpty() && out != "%fedora") {
+            cached = out;
+            return cached;
+        }
     }
-    return QStringLiteral("45");
+    cached = QStringLiteral("45");
+    return cached;
 }
 
 QHash<QString, QString> queryInstalledRpms() {
@@ -77,7 +85,9 @@ QSet<QString> queryUserInstalledRpms() {
     const QString dnf = findDnfBinary();
     if (dnf.isEmpty())
         return result;
-    const QString out = runSimpleCommand(dnf, {"repoquery", "-q", "--userinstalled", "--qf", "%{name}\n"}, 12000);
+    // Always query local rpmdb only (-C --installed) so this never downloads remote repo metadata.
+    const QString out = runSimpleCommand(
+        dnf, {"repoquery", "-C", "-q", "--installed", "--userinstalled", "--qf", "%{name}\n"}, 8000);
     for (const QString &line : out.split('\n', Qt::SkipEmptyParts)) {
         const QString name = line.trimmed();
         if (!name.isEmpty())
@@ -90,7 +100,7 @@ QVector<RepoEntry> queryRepositories() {
     const QString dnf = findDnfBinary();
     if (dnf.isEmpty())
         return {};
-    const QString out = runSimpleCommand(dnf, {"repolist", "--all"}, 12000);
+    const QString out = runSimpleCommand(dnf, {"repolist", "--all"}, 10000);
     return Parsers::parseDnfRepolist(out);
 }
 
@@ -98,7 +108,7 @@ QVector<DnfHistoryEntry> queryDnfHistory(int limit) {
     const QString dnf = findDnfBinary();
     if (dnf.isEmpty())
         return {};
-    const QString out = runSimpleCommand(dnf, {"history", "list"}, 12000);
+    const QString out = runSimpleCommand(dnf, {"history", "list"}, 10000);
     QVector<DnfHistoryEntry> entries = Parsers::parseDnfHistoryList(out);
     if (entries.size() > limit)
         entries.resize(limit);
@@ -109,7 +119,7 @@ QSet<QString> queryVersionLockedPackages() {
     const QString dnf = findDnfBinary();
     if (dnf.isEmpty())
         return {};
-    const QString out = runSimpleCommand(dnf, {"versionlock", "list"}, 8000);
+    const QString out = runSimpleCommand(dnf, {"versionlock", "list"}, 6000);
     return Parsers::parseVersionlockList(out);
 }
 
@@ -117,10 +127,18 @@ QVector<DowngradeCandidate> queryDowngradeCandidates(const QString &pkgName, con
     const QString dnf = findDnfBinary();
     if (dnf.isEmpty() || pkgName.trimmed().isEmpty())
         return {};
-    const QString out = runSimpleCommand(
+    int code = -1;
+    // Try local DNF cache first (-C) for instant results; fall back to network metadata only if cache is empty.
+    QString out = runSimpleCommand(
         dnf,
-        {"repoquery", "-q", "--available", "--qf", "%{name}\t%{evr}\t%{arch}\t%{repoid}\n", pkgName.trimmed()},
-        15000);
+        {"repoquery", "-C", "-q", "--available", "--qf", "%{name}\t%{evr}\t%{arch}\t%{repoid}\n", pkgName.trimmed()},
+        10000, &code);
+    if (code != 0 && out.trimmed().isEmpty()) {
+        out = runSimpleCommand(
+            dnf,
+            {"repoquery", "-q", "--available", "--qf", "%{name}\t%{evr}\t%{arch}\t%{repoid}\n", pkgName.trimmed()},
+            20000, &code);
+    }
     return Parsers::parseDowngradeCandidates(out, installedVersion);
 }
 

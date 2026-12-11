@@ -1,6 +1,6 @@
 Name:           parcel
 Version:        0.3.0
-Release:        1%{?dist}
+Release:        2%{?dist}
 Summary:        Native Fedora software manager for DNF, COPR, Flatpak, and local packages
 
 License:        MIT
@@ -74,6 +74,12 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/parcel.desktop
 %{_datadir}/icons/hicolor/*/apps/parcel.png
 
 %changelog
+* Fri Dec 11 2026 Parcel Maintainers <parcel@localhost> - 0.3.0-2
+- Fix severe Fedora latency: use DNF5 --cacheonly (-C) and --installed flags with automatic fallback
+- Move startup reconciliation, Repositories, History, Config Diffs, Maintenance, Firmware, and Downgrade queries to background threads
+- Make Freedesktop Portal D-Bus color-scheme lookup non-blocking with a 1.5s timeout
+- Cache QML installedApps/searchResults lists and executable/OS lookups, and lazy-load Utilities sub-tabs
+
 * Fri Dec 11 2026 Parcel Maintainers <parcel@localhost> - 0.3.0-1
 - Port Parcel v0.2.0 to Fedora with native DNF5/DNF4, RPM, COPR, and RPM Fusion support
 - Add Shelly-inspired Utilities toolbox (repos, .rpmnew/.rpmsave diffs, DNF history undo, RPM DB rebuild, stale lock cleanup, orphan/cache cleanup)

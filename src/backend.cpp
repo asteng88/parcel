@@ -15,12 +15,14 @@
 #include <QJsonObject>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QPointer>
 #include <QProcessEnvironment>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QTimer>
 #include <QUrl>
 #include <QUrlQuery>
@@ -125,6 +127,11 @@ QString cleanShortVersion(QString v) {
 
 Backend::Backend(const QString &dataDir, bool autoReconcile, QObject *parent, const QString &downloadsDir)
     : QObject(parent), m_manifest(dataDir) {
+    m_asyncQueries = autoReconcile && qEnvironmentVariable("QT_QPA_PLATFORM") != "offscreen";
+    m_cachedFlatpakAvailable = !QStandardPaths::findExecutable("flatpak").isEmpty();
+    m_cachedFwupdAvailable = FedoraTools::isFwupdAvailable();
+    m_cachedFedoraVersion = FedoraTools::fedoraReleaseVersion();
+
     if (!downloadsDir.isEmpty()) {
         m_downloadsDir = downloadsDir;
         m_customDownloadsDir = true;
@@ -143,20 +150,30 @@ Backend::Backend(const QString &dataDir, bool autoReconcile, QObject *parent, co
     loadSettings();
     m_aurProfile = AurPublisher::loadProfile(m_manifest.dataDir());
 
-    if (autoReconcile)
-        reconcileSystemState();
-
+    m_downloadsDebounce.setSingleShot(true);
+    m_downloadsDebounce.setInterval(250);
+    connect(&m_downloadsDebounce, &QTimer::timeout, this, &Backend::refreshDownloads);
     connect(&m_downloadsWatcher, &QFileSystemWatcher::directoryChanged, this, [this]() {
-        refreshDownloads();
+        m_downloadsDebounce.start();
     });
     if (QDir(m_downloadsDir).exists())
         m_downloadsWatcher.addPath(m_downloadsDir);
-    refreshDownloads();
 
-    // Background silent update check on startup in GUI mode (matching fedora-app-finder).
-    if (autoReconcile && m_autoCheckUpdates && !m_manifest.apps().isEmpty() &&
-        qEnvironmentVariable("QT_QPA_PLATFORM") != "offscreen") {
-        QTimer::singleShot(1500, this, [this]() {
+    if (autoReconcile) {
+        if (m_asyncQueries) {
+            // Defer system reconciliation so the GUI window renders immediately without blocking startup.
+            refreshDownloads();
+            QTimer::singleShot(50, this, &Backend::reconcileSystemState);
+        } else {
+            reconcileSystemState();
+        }
+    } else {
+        refreshDownloads();
+    }
+
+    // Background silent update check on startup in GUI mode (delayed so initial UI & reconcile stay snappy).
+    if (m_asyncQueries && m_autoCheckUpdates && !m_manifest.apps().isEmpty()) {
+        QTimer::singleShot(2500, this, [this]() {
             if (!m_checkingUpdates && !m_busy)
                 checkUpdates(true);
         });
@@ -169,11 +186,11 @@ Backend::~Backend() {
 }
 
 bool Backend::flatpakAvailable() const {
-    return !QStandardPaths::findExecutable("flatpak").isEmpty();
+    return m_cachedFlatpakAvailable;
 }
 
 bool Backend::fwupdAvailable() const {
-    return FedoraTools::isFwupdAvailable();
+    return m_cachedFwupdAvailable;
 }
 
 int Backend::firmwareUpdateCount() const {
@@ -186,7 +203,7 @@ int Backend::firmwareUpdateCount() const {
 }
 
 QString Backend::fedoraVersion() const {
-    return FedoraTools::fedoraReleaseVersion();
+    return m_cachedFedoraVersion;
 }
 
 QStringList Backend::versionLockedPackages() const {
@@ -204,7 +221,14 @@ int Backend::selectedUpdateCount() const {
     return count;
 }
 
+void Backend::notifyInstalledAppsChanged() {
+    m_installedAppsCacheDirty = true;
+    emit installedAppsChanged();
+}
+
 QVariantList Backend::installedApps() const {
+    if (!m_installedAppsCacheDirty)
+        return m_installedAppsCache;
     QVector<ParcelApp> sorted = m_manifest.apps();
     std::sort(sorted.begin(), sorted.end(), [](const ParcelApp &a, const ParcelApp &b) {
         if (a.updateAvailable != b.updateAvailable)
@@ -218,15 +242,13 @@ QVariantList Backend::installedApps() const {
             continue;
         list.append(app.toVariantMap());
     }
-    return list;
+    m_installedAppsCache = list;
+    m_installedAppsCacheDirty = false;
+    return m_installedAppsCache;
 }
 
 QVariantList Backend::searchResults() const {
-    QVariantList list;
-    list.reserve(m_mergedResults.size());
-    for (const auto &item : m_mergedResults)
-        list.append(item.toVariantMap());
-    return list;
+    return m_searchResultsCache;
 }
 
 QString Backend::settingsFilePath() const {
@@ -443,7 +465,7 @@ void Backend::setDnfSkipBroken(bool enabled) {
 void Backend::setExplicitOnlyFilter(bool enabled) {
     if (m_explicitOnlyFilter == enabled) return;
     m_explicitOnlyFilter = enabled;
-    emit installedAppsChanged();
+    notifyInstalledAppsChanged();
 }
 
 void Backend::resetAurOptions() {
@@ -711,9 +733,9 @@ void Backend::refreshDownloads() {
             return a.lastModified() > b.lastModified();
         });
 
-        const bool hasYay = !QStandardPaths::findExecutable("yay").isEmpty();
+        const bool hasDnf = !FedoraTools::findDnfBinary().isEmpty();
         const bool hasBsdtar = !QStandardPaths::findExecutable("bsdtar").isEmpty();
-        const bool hasMakepkg = !QStandardPaths::findExecutable("makepkg").isEmpty();
+        const bool hasRpmbuild = !QStandardPaths::findExecutable("rpmbuild").isEmpty();
 
         for (const QFileInfo &fi : candidates) {
             const auto info = Parsers::parseLocalPackageFile(fi.absoluteFilePath());
@@ -725,7 +747,7 @@ void Backend::refreshDownloads() {
                 tracked = m_manifest.find("repo:" + info.name);
 
             const bool installedByParcel = tracked.has_value() && !tracked->missingFromSystem;
-            const bool installedOnSystem = (info.kind == "pkg")
+            const bool installedOnSystem = (info.kind == "rpm" || info.kind == "pkg")
                                                ? m_systemPackages.contains(info.name)
                                                : (installedByParcel || m_systemPackages.contains(info.name));
             const QString installedVer = tracked.has_value()
@@ -735,18 +757,18 @@ void Backend::refreshDownloads() {
                                && Parsers::compareVersions(installedVer, info.version) < 0;
 
             QString sourceTag = QStringLiteral("local");
-            if (info.kind == "pkg") sourceTag = QStringLiteral("local-pkg");
+            if (info.kind == "rpm" || info.kind == "pkg") sourceTag = QStringLiteral("local-pkg");
             else if (info.kind == "flatpakref") sourceTag = QStringLiteral("flatpak");
 
             QString desc = tr("Local %1 file in %2").arg(info.kind.toUpper(), fi.absolutePath());
             if (info.kind == "deb")
-                desc = tr("Ubuntu/Debian .deb in %1 (extract locally or convert to Arch pacman)").arg(fi.absolutePath());
+                desc = tr("Ubuntu/Debian .deb in %1 (extract locally or convert to native Fedora RPM)").arg(fi.absolutePath());
             else if (info.kind == "rpm")
-                desc = tr("Fedora/RPM .rpm in %1 (extract locally or convert to Arch pacman)").arg(fi.absolutePath());
+                desc = tr("Native Fedora .rpm in %1 (install directly via DNF)").arg(fi.absolutePath());
             else if (info.kind == "archive")
-                desc = tr("Linux archive in %1 (install locally or package for Arch pacman)").arg(fi.absolutePath());
+                desc = tr("Linux archive in %1 (install locally or package as native Fedora RPM)").arg(fi.absolutePath());
             else if (info.kind == "appimage")
-                desc = tr("AppImage in %1 (install locally or convert to Arch pacman)").arg(fi.absolutePath());
+                desc = tr("AppImage in %1 (install locally or convert to native Fedora RPM)").arg(fi.absolutePath());
 
             SearchResult evalItem;
             evalItem.id = info.id;
@@ -756,7 +778,7 @@ void Backend::refreshDownloads() {
             evalItem.kind = info.kind;
             evalItem.localPath = info.filePath;
             evalItem.assetName = info.fileName;
-            Parsers::evaluateAndRankSearchResult(evalItem, {}, hasYay, hasBsdtar, hasMakepkg);
+            Parsers::evaluateAndRankSearchResult(evalItem, {}, hasDnf, hasBsdtar, hasRpmbuild);
 
             items.append(QVariantMap{
                 {"id", info.id},
@@ -1125,22 +1147,75 @@ void Backend::installLocalFile(const QString &filePathOrUrl) {
 }
 
 void Backend::reconcileSystemState() {
-    const QString rpmBin = QStandardPaths::findExecutable("rpm");
-    m_systemPackages = FedoraTools::queryInstalledRpms();
-    m_versionLockedSet = FedoraTools::queryVersionLockedPackages();
-    m_userInstalledPackages = FedoraTools::queryUserInstalledRpms();
-    emit versionLockedChanged();
+    auto collect = []() {
+        struct ReconcileSnapshot {
+            QHash<QString, QString> systemPackages;
+            QSet<QString> versionLocked;
+            QSet<QString> userInstalled;
+            QHash<QString, FlatpakInstalledEntry> flatpaks;
+            bool hasRpm = false;
+            bool hasFlatpak = false;
+        };
+        ReconcileSnapshot snap;
+        const QString rpmBin = QStandardPaths::findExecutable("rpm");
+        snap.hasRpm = !rpmBin.isEmpty();
+        snap.systemPackages = FedoraTools::queryInstalledRpms();
+        snap.versionLocked = FedoraTools::queryVersionLockedPackages();
+        snap.userInstalled = FedoraTools::queryUserInstalledRpms();
 
-    m_systemFlatpaks.clear();
-    const QString flatpak = QStandardPaths::findExecutable("flatpak");
-    if (!flatpak.isEmpty()) {
-        QProcess fp;
-        fp.start(flatpak, {"list", "--app", "--columns=application,name,version,origin,installation"});
-        if (fp.waitForFinished(4000) && fp.exitCode() == 0) {
-            for (const auto &entry : Parsers::parseFlatpakListOutput(QString::fromUtf8(fp.readAllStandardOutput())))
-                m_systemFlatpaks.insert(entry.appId, entry);
+        const QString flatpak = QStandardPaths::findExecutable("flatpak");
+        snap.hasFlatpak = !flatpak.isEmpty();
+        if (snap.hasFlatpak) {
+            QProcess fp;
+            fp.start(flatpak, {"list", "--app", "--columns=application,name,version,origin,installation"});
+            if (fp.waitForFinished(4000) && fp.exitCode() == 0) {
+                for (const auto &entry : Parsers::parseFlatpakListOutput(QString::fromUtf8(fp.readAllStandardOutput())))
+                    snap.flatpaks.insert(entry.appId, entry);
+            }
         }
+        return snap;
+    };
+
+    if (m_asyncQueries) {
+        if (m_reconciling)
+            return;
+        m_reconciling = true;
+        QPointer<Backend> self(this);
+        QThread *worker = QThread::create([self, collect]() {
+            const auto snap = collect();
+            if (!self)
+                return;
+            QMetaObject::invokeMethod(self, [self, snap]() {
+                if (!self)
+                    return;
+                self->m_reconciling = false;
+                self->applyReconciledState(snap.systemPackages, snap.versionLocked,
+                                           snap.userInstalled, snap.flatpaks,
+                                           snap.hasRpm, snap.hasFlatpak);
+            }, Qt::QueuedConnection);
+        });
+        connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+        worker->start();
+        return;
     }
+
+    const auto snap = collect();
+    applyReconciledState(snap.systemPackages, snap.versionLocked,
+                         snap.userInstalled, snap.flatpaks,
+                         snap.hasRpm, snap.hasFlatpak);
+}
+
+void Backend::applyReconciledState(const QHash<QString, QString> &systemPackages,
+                                   const QSet<QString> &versionLocked,
+                                   const QSet<QString> &userInstalled,
+                                   const QHash<QString, FlatpakInstalledEntry> &flatpaks,
+                                   bool hasRpm,
+                                   bool hasFlatpak) {
+    m_systemPackages = systemPackages;
+    m_versionLockedSet = versionLocked;
+    m_userInstalledPackages = userInstalled;
+    m_systemFlatpaks = flatpaks;
+    emit versionLockedChanged();
 
     bool manifestDirty = false;
     for (auto &app : m_manifest.apps()) {
@@ -1173,7 +1248,7 @@ void Backend::reconcileSystemState() {
                         manifestDirty = true;
                     }
                 }
-            } else if (!rpmBin.isEmpty()) {
+            } else if (hasRpm) {
                 app.missingFromSystem = true;
                 app.updateAvailable = false;
             }
@@ -1185,7 +1260,7 @@ void Backend::reconcileSystemState() {
                     app.installedVersion = fp.version;
                     manifestDirty = true;
                 }
-            } else if (!flatpak.isEmpty()) {
+            } else if (hasFlatpak) {
                 app.missingFromSystem = true;
                 app.updateAvailable = false;
             }
@@ -1201,7 +1276,7 @@ void Backend::reconcileSystemState() {
 
     if (manifestDirty)
         m_manifest.save();
-    emit installedAppsChanged();
+    notifyInstalledAppsChanged();
     rebuildSearchResults();
     refreshDownloads();
 }
@@ -1340,7 +1415,7 @@ int Backend::discoverInstalledApps() {
     reconcileSystemState();
     if (added > 0) {
         m_manifest.save();
-        emit installedAppsChanged();
+        notifyInstalledAppsChanged();
     }
     setStatus(added > 0 ? tr("Discovered %1 installed app(s)").arg(added)
                         : tr("No additional installed apps discovered"));
@@ -1437,36 +1512,87 @@ void Backend::search(const QString &query, const QString &source) {
                 setError(tr("dnf was not found on this system"));
             finishSearchLeg(gen);
         } else {
+            auto capRepoResults = [trimmed](QVector<SearchResult> results) {
+                constexpr int kMaxRepoResults = 120;
+                if (results.size() <= kMaxRepoResults)
+                    return results;
+                const QString qLow = trimmed.toLower();
+                std::stable_sort(results.begin(), results.end(), [&qLow](const SearchResult &a, const SearchResult &b) {
+                    const QString an = a.name.toLower();
+                    const QString bn = b.name.toLower();
+                    const int aRank = (an == qLow) ? 0 : (an.startsWith(qLow) ? 1 : 2);
+                    const int bRank = (bn == qLow) ? 0 : (bn.startsWith(qLow) ? 1 : 2);
+                    if (aRank != bRank)
+                        return aRank < bRank;
+                    return an.size() < bn.size();
+                });
+                results.resize(kMaxRepoResults);
+                return results;
+            };
+
+            auto runFallbackSearch = [this, gen, dnf, trimmed, capRepoResults](bool cacheOnly) {
+                auto *fb = new QProcess(this);
+                connect(fb, &QProcess::finished, this, [this, fb, gen, capRepoResults](int fbCode, QProcess::ExitStatus fbStatus) {
+                    fb->deleteLater();
+                    if (gen != m_searchGeneration)
+                        return;
+                    if (fbStatus == QProcess::NormalExit && fbCode == 0)
+                        m_repoResults = capRepoResults(Parsers::parseDnfSearch(QString::fromUtf8(fb->readAllStandardOutput())));
+                    finishSearchLeg(gen);
+                });
+                connect(fb, &QProcess::errorOccurred, this, [this, fb, gen](QProcess::ProcessError) {
+                    if (fb->state() == QProcess::NotRunning) {
+                        fb->deleteLater();
+                        if (gen == m_searchGeneration)
+                            finishSearchLeg(gen);
+                    }
+                });
+                QStringList fbArgs = {"search", "-q"};
+                if (cacheOnly)
+                    fbArgs.prepend("-C");
+                fbArgs << trimmed;
+                fb->start(dnf, fbArgs);
+            };
+
+            // Try local DNF cache (-C) first: ~1s instead of 14s+ downloading remote repo metadata!
             auto *proc = new QProcess(this);
-            connect(proc, &QProcess::finished, this, [this, proc, gen, dnf, trimmed](int code, QProcess::ExitStatus status) {
+            connect(proc, &QProcess::finished, this, [this, proc, gen, dnf, trimmed, capRepoResults, runFallbackSearch](int code, QProcess::ExitStatus status) {
                 proc->deleteLater();
                 if (gen != m_searchGeneration)
                     return;
                 if (status == QProcess::NormalExit && code == 0) {
-                    m_repoResults = Parsers::parseDnfRepoquery(QString::fromUtf8(proc->readAllStandardOutput()));
-                }
-                if (m_repoResults.isEmpty()) {
-                    // Fallback to `dnf search -q` for summary-only matches.
-                    auto *fb = new QProcess(this);
-                    connect(fb, &QProcess::finished, this, [this, fb, gen](int fbCode, QProcess::ExitStatus fbStatus) {
-                        fb->deleteLater();
-                        if (gen != m_searchGeneration)
-                            return;
-                        if (fbStatus == QProcess::NormalExit && fbCode == 0)
-                            m_repoResults = Parsers::parseDnfSearch(QString::fromUtf8(fb->readAllStandardOutput()));
-                        finishSearchLeg(gen);
-                    });
-                    connect(fb, &QProcess::errorOccurred, this, [this, fb, gen](QProcess::ProcessError) {
-                        if (fb->state() == QProcess::NotRunning) {
-                            fb->deleteLater();
-                            if (gen == m_searchGeneration)
-                                finishSearchLeg(gen);
-                        }
-                    });
-                    fb->start(dnf, {"search", "-q", trimmed});
+                    m_repoResults = capRepoResults(Parsers::parseDnfRepoquery(QString::fromUtf8(proc->readAllStandardOutput())));
+                    if (m_repoResults.isEmpty()) {
+                        runFallbackSearch(true);
+                        return;
+                    }
+                    finishSearchLeg(gen);
                     return;
                 }
-                finishSearchLeg(gen);
+                // Cache not populated yet: retry once without -C so fresh systems still work.
+                auto *liveProc = new QProcess(this);
+                connect(liveProc, &QProcess::finished, this, [this, liveProc, gen, capRepoResults, runFallbackSearch](int lCode, QProcess::ExitStatus lStatus) {
+                    liveProc->deleteLater();
+                    if (gen != m_searchGeneration)
+                        return;
+                    if (lStatus == QProcess::NormalExit && lCode == 0)
+                        m_repoResults = capRepoResults(Parsers::parseDnfRepoquery(QString::fromUtf8(liveProc->readAllStandardOutput())));
+                    if (m_repoResults.isEmpty()) {
+                        runFallbackSearch(false);
+                        return;
+                    }
+                    finishSearchLeg(gen);
+                });
+                connect(liveProc, &QProcess::errorOccurred, this, [this, liveProc, gen](QProcess::ProcessError) {
+                    if (liveProc->state() == QProcess::NotRunning) {
+                        liveProc->deleteLater();
+                        if (gen == m_searchGeneration)
+                            finishSearchLeg(gen);
+                    }
+                });
+                liveProc->start(dnf, {"repoquery", "-q", "--available", "--latest-limit=1", "--qf",
+                                      "%{name}\t%{evr}\t%{arch}\t%{repoid}\t%{summary}\t%{url}\n",
+                                      "*" + trimmed + "*"});
             });
             connect(proc, &QProcess::errorOccurred, this, [this, proc, gen](QProcess::ProcessError) {
                 if (proc->state() == QProcess::NotRunning) {
@@ -1475,7 +1601,7 @@ void Backend::search(const QString &query, const QString &source) {
                         finishSearchLeg(gen);
                 }
             });
-            proc->start(dnf, {"repoquery", "-q", "--available", "--qf",
+            proc->start(dnf, {"repoquery", "-C", "-q", "--available", "--latest-limit=1", "--qf",
                               "%{name}\t%{evr}\t%{arch}\t%{repoid}\t%{summary}\t%{url}\n",
                               "*" + trimmed + "*"});
         }
@@ -1787,6 +1913,10 @@ void Backend::rebuildSearchResults() {
     });
 
     m_mergedResults = combined;
+    m_searchResultsCache.clear();
+    m_searchResultsCache.reserve(m_mergedResults.size());
+    for (const auto &item : m_mergedResults)
+        m_searchResultsCache.append(item.toVariantMap());
     emit searchResultsChanged();
 }
 
@@ -1827,7 +1957,7 @@ void Backend::checkUpdates(bool silent) {
     if (m_pendingUpdateLegs == 0) {
         m_manifest.setLastCheckedAt(QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
         m_manifest.save();
-        emit installedAppsChanged();
+        notifyInstalledAppsChanged();
         if (!silent) {
             setStatus(m_manifest.apps().isEmpty()
                           ? tr("No Parcel-installed apps to check yet")
@@ -1878,7 +2008,10 @@ void Backend::checkUpdates(bool silent) {
                 }
                 finishUpdateLeg();
             });
-            proc->start(dnf, {"check-upgrade", "-q"});
+            QStringList cuArgs = {"check-upgrade", "-q"};
+            if (silent)
+                cuArgs.prepend("-C");
+            proc->start(dnf, cuArgs);
         }
     }
 
@@ -1979,7 +2112,7 @@ bool Backend::setOnlineSource(const QString &id, const QString &rawInput) {
         return false;
 
     m_manifest.save();
-    emit installedAppsChanged();
+    notifyInstalledAppsChanged();
     checkSingleAppUpdate(id);
     return true;
 }
@@ -1987,7 +2120,7 @@ bool Backend::setOnlineSource(const QString &id, const QString &rawInput) {
 void Backend::checkOnlineUpdateForApp(const QString &appId, bool partOfBatch) {
     auto finish = [this, appId, partOfBatch]() {
         m_manifest.save();
-        emit installedAppsChanged();
+        notifyInstalledAppsChanged();
         if (partOfBatch) {
             finishUpdateLeg();
         } else {
@@ -2290,7 +2423,7 @@ void Backend::finishUpdateLeg() {
     m_manifest.setLastCheckedAt(QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
     m_manifest.save();
     emit checkingUpdatesChanged();
-    emit installedAppsChanged();
+    notifyInstalledAppsChanged();
 
     const int updates = m_manifest.updateCount();
     if (updates > 0) {
@@ -2532,7 +2665,7 @@ void Backend::forgetApp(const QString &id) {
     const QString name = found->displayName;
     m_manifest.remove(id);
     m_manifest.save();
-    emit installedAppsChanged();
+    notifyInstalledAppsChanged();
     rebuildSearchResults();
     refreshDownloads();
     setStatus(tr("Removed %1 from Parcel's list").arg(name));
@@ -2576,7 +2709,7 @@ void Backend::addOrUpdateMenuEntry(const QString &id, const QString &category) {
     m_manifest.upsert(app);
     m_manifest.save();
     scanDuplicateMenuEntries();
-    emit installedAppsChanged();
+    notifyInstalledAppsChanged();
     const QString msg = res.removedDuplicates.isEmpty()
                             ? tr("Added %1 to app launcher under %2").arg(app.displayName, res.category)
                             : tr("Updated %1 launcher (%2) and removed %n duplicate(s)", "", res.removedDuplicates.size())
@@ -2597,7 +2730,7 @@ void Backend::removeMenuEntry(const QString &id) {
         m_manifest.upsert(app);
         m_manifest.save();
         scanDuplicateMenuEntries();
-        emit installedAppsChanged();
+        notifyInstalledAppsChanged();
         setStatus(tr("Removed launcher entry for %1").arg(app.displayName));
     } else {
         setError(tr("Only user-level launcher entries in ~/.local/share/applications can be removed here."));
@@ -2627,7 +2760,7 @@ bool Backend::removeSingleMenuEntry(const QString &desktopPath) {
     }
     appendLog("Removed duplicate/broken launcher entry: " + desktopPath + "\n");
     refreshMenuStatuses();
-    emit installedAppsChanged();
+    notifyInstalledAppsChanged();
     const QString msg = tr("Removed launcher entry %1").arg(QFileInfo(desktopPath).fileName());
     setStatus(msg);
     showToast(msg, false, false);
@@ -2647,7 +2780,7 @@ int Backend::removeAllDuplicateMenuEntries() {
     if (removed > 0)
         MenuManager::refreshDesktopCaches();
     refreshMenuStatuses();
-    emit installedAppsChanged();
+    notifyInstalledAppsChanged();
     const QString msg = removed > 0
                             ? tr("Removed %n duplicate/broken launcher entries", "", removed)
                             : tr("No duplicate launcher entries found");
@@ -2669,7 +2802,7 @@ int Backend::removeDuplicateMenuEntriesForApp(const QString &id) {
     for (const QString &p : removed)
         appendLog("Removed duplicate launcher entry: " + p + "\n");
     refreshMenuStatuses();
-    emit installedAppsChanged();
+    notifyInstalledAppsChanged();
     const QString msg = removed.isEmpty()
                             ? tr("No duplicate launcher entries found for %1").arg(app.displayName)
                             : tr("Removed %n duplicate launcher entries for %1", "", removed.size()).arg(app.displayName);
@@ -2700,7 +2833,7 @@ bool Backend::toggleWaylandFlags(const QString &id, bool enabled) {
     m_manifest.upsert(app);
     m_manifest.save();
     scanDuplicateMenuEntries();
-    emit installedAppsChanged();
+    notifyInstalledAppsChanged();
 
     const QString msg = enabled
                             ? tr("Enabled native Wayland (--ozone-platform-hint=auto) for %1").arg(app.displayName)
@@ -2889,58 +3022,85 @@ QVariantMap Backend::inspectDroppedFile(const QString &filePathOrUrl) {
 }
 
 void Backend::refreshMaintenanceInfo() {
-    auto dirBytes = [](const QString &path) -> qint64 {
-        if (!QDir(path).exists())
-            return 0;
-        qint64 total = 0;
-        QDirIterator it(path, QDir::Files, QDirIterator::Subdirectories);
-        while (it.hasNext()) {
-            it.next();
-            total += it.fileInfo().size();
+    const QString dataDir = m_manifest.dataDir();
+    auto collect = [dataDir]() -> QVariantMap {
+        auto dirBytes = [](const QString &path) -> qint64 {
+            if (!QDir(path).exists())
+                return 0;
+            qint64 total = 0;
+            QDirIterator it(path, QDir::Files, QDirIterator::Subdirectories);
+            while (it.hasNext()) {
+                it.next();
+                total += it.fileInfo().size();
+            }
+            return total;
+        };
+
+        QStringList orphans;
+        const QString dnf = FedoraTools::findDnfBinary();
+        if (!dnf.isEmpty()) {
+            QProcess proc;
+            proc.start(dnf, {"repoquery", "-C", "-q", "--installed", "--unneeded", "--qf", "%{name}\n"});
+            if (proc.waitForFinished(6000) && proc.exitCode() == 0) {
+                orphans = QString::fromUtf8(proc.readAllStandardOutput()).split('\n', Qt::SkipEmptyParts);
+                for (QString &o : orphans)
+                    o = o.trimmed();
+                orphans.removeAll(QString());
+                orphans.removeDuplicates();
+            }
         }
-        return total;
+
+        const qint64 dnfCacheBytes = dirBytes(QStringLiteral("/var/cache/libdnf5")) +
+                                     dirBytes(QStringLiteral("/var/cache/dnf"));
+        const qint64 parcelBuildCacheBytes = dirBytes(dataDir + "/rpmbuild");
+        const bool snapperAvail = !QStandardPaths::findExecutable("snapper").isEmpty();
+        const bool rpmlintAvail = !QStandardPaths::findExecutable("rpmlint").isEmpty();
+        const bool rpmbuildAvail = !QStandardPaths::findExecutable("rpmbuild").isEmpty();
+        const QStringList staleLocks = FedoraTools::detectStaleLocks();
+
+        return {
+            {"orphanCount", orphans.size()},
+            {"orphanPackages", orphans},
+            {"dnfCacheBytes", dnfCacheBytes},
+            {"dnfCacheLabel", Parsers::formatByteSize(dnfCacheBytes)},
+            {"pacmanCacheBytes", dnfCacheBytes},
+            {"pacmanCacheLabel", Parsers::formatByteSize(dnfCacheBytes)},
+            {"yayCacheBytes", parcelBuildCacheBytes},
+            {"yayCacheLabel", Parsers::formatByteSize(parcelBuildCacheBytes)},
+            {"snapperAvailable", snapperAvail},
+            {"rpmlintAvailable", rpmlintAvail},
+            {"rpmbuildAvailable", rpmbuildAvail},
+            {"fwupdAvailable", FedoraTools::isFwupdAvailable()},
+            {"staleLocks", staleLocks},
+            {"staleLockCount", staleLocks.size()},
+            {"fedoraVersion", FedoraTools::fedoraReleaseVersion()},
+            {"dnfBinary", dnf.isEmpty() ? QStringLiteral("not found") : QFileInfo(dnf).fileName()},
+        };
     };
 
-    QStringList orphans;
-    const QString dnf = FedoraTools::findDnfBinary();
-    if (!dnf.isEmpty()) {
-        QProcess proc;
-        proc.start(dnf, {"repoquery", "-q", "--unneeded", "--qf", "%{name}\n"});
-        if (proc.waitForFinished(6000) && proc.exitCode() == 0) {
-            orphans = QString::fromUtf8(proc.readAllStandardOutput()).split('\n', Qt::SkipEmptyParts);
-            for (QString &o : orphans)
-                o = o.trimmed();
-            orphans.removeAll(QString());
-            orphans.removeDuplicates();
-        }
+    if (m_asyncQueries) {
+        if (m_loadingMaintenance)
+            return;
+        m_loadingMaintenance = true;
+        QPointer<Backend> self(this);
+        QThread *worker = QThread::create([self, collect]() {
+            const QVariantMap info = collect();
+            if (!self)
+                return;
+            QMetaObject::invokeMethod(self, [self, info]() {
+                if (!self)
+                    return;
+                self->m_loadingMaintenance = false;
+                self->m_maintenanceInfo = info;
+                emit self->maintenanceInfoChanged();
+            }, Qt::QueuedConnection);
+        });
+        connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+        worker->start();
+        return;
     }
 
-    const qint64 dnfCacheBytes = dirBytes(QStringLiteral("/var/cache/libdnf5")) +
-                                 dirBytes(QStringLiteral("/var/cache/dnf"));
-    const qint64 parcelBuildCacheBytes = dirBytes(m_manifest.dataDir() + "/rpmbuild");
-    const bool snapperAvail = !QStandardPaths::findExecutable("snapper").isEmpty();
-    const bool rpmlintAvail = !QStandardPaths::findExecutable("rpmlint").isEmpty();
-    const bool rpmbuildAvail = !QStandardPaths::findExecutable("rpmbuild").isEmpty();
-    const QStringList staleLocks = FedoraTools::detectStaleLocks();
-
-    m_maintenanceInfo = {
-        {"orphanCount", orphans.size()},
-        {"orphanPackages", orphans},
-        {"dnfCacheBytes", dnfCacheBytes},
-        {"dnfCacheLabel", Parsers::formatByteSize(dnfCacheBytes)},
-        {"pacmanCacheBytes", dnfCacheBytes},
-        {"pacmanCacheLabel", Parsers::formatByteSize(dnfCacheBytes)},
-        {"yayCacheBytes", parcelBuildCacheBytes},
-        {"yayCacheLabel", Parsers::formatByteSize(parcelBuildCacheBytes)},
-        {"snapperAvailable", snapperAvail},
-        {"rpmlintAvailable", rpmlintAvail},
-        {"rpmbuildAvailable", rpmbuildAvail},
-        {"fwupdAvailable", FedoraTools::isFwupdAvailable()},
-        {"staleLocks", staleLocks},
-        {"staleLockCount", staleLocks.size()},
-        {"fedoraVersion", FedoraTools::fedoraReleaseVersion()},
-        {"dnfBinary", dnf.isEmpty() ? QStringLiteral("not found") : QFileInfo(dnf).fileName()},
-    };
+    m_maintenanceInfo = collect();
     emit maintenanceInfoChanged();
 }
 
@@ -3279,7 +3439,7 @@ void Backend::publishAppToAur(const QString &id, const QString &upstreamDownload
         updated.downloadUrl = dlUrl;
         m_manifest.upsert(updated);
         m_manifest.save();
-        emit installedAppsChanged();
+        notifyInstalledAppsChanged();
     }
 
     auto shQ = [](QString s) {
@@ -3362,7 +3522,7 @@ void Backend::publishAppToAur(const QString &id, const QString &upstreamDownload
             updated.aurPublishedVersion = publishedVer;
             m_manifest.upsert(updated);
             m_manifest.save();
-            emit installedAppsChanged();
+            notifyInstalledAppsChanged();
         }
         const QString pageUrl = "https://aur.archlinux.org/packages/" + aurPkg;
         appendLog("Published to: " + pageUrl + "\n");
@@ -3433,7 +3593,7 @@ void Backend::uninstallApp(const QString &id) {
     if (app.missingFromSystem) {
         m_manifest.remove(app.id);
         m_manifest.save();
-        emit installedAppsChanged();
+        notifyInstalledAppsChanged();
         rebuildSearchResults();
         refreshDownloads();
         setStatus(tr("Removed %1 from Parcel").arg(app.displayName));
@@ -3678,7 +3838,7 @@ void Backend::executePacmanOrYay(const PendingOp &op) {
             QString saveErr;
             if (!m_manifest.save(&saveErr))
                 setError(saveErr);
-            emit installedAppsChanged();
+            notifyInstalledAppsChanged();
             rebuildSearchResults();
             refreshDownloads();
             const QString msg = tr("Uninstalled %1").arg(op.displayName);
@@ -3758,7 +3918,7 @@ void Backend::executePacmanOrYay(const PendingOp &op) {
             QString saveErr;
             if (!m_manifest.save(&saveErr))
                 setError(saveErr);
-            emit installedAppsChanged();
+            notifyInstalledAppsChanged();
             rebuildSearchResults();
             refreshDownloads();
             const QString msg = op.type == PendingOp::Update
@@ -3857,7 +4017,7 @@ void Backend::executeFlatpakOperation(const PendingOp &op) {
                 MenuManager::removeMenuEntry(existing->desktopPath, {}, true);
             m_manifest.remove(op.id);
             m_manifest.save();
-            emit installedAppsChanged();
+            notifyInstalledAppsChanged();
             rebuildSearchResults();
             const QString msg = tr("Uninstalled Flatpak %1").arg(op.displayName);
             showToast(msg, false, true, tr("Parcel: Uninstalled"));
@@ -3911,7 +4071,7 @@ void Backend::executeFlatpakOperation(const PendingOp &op) {
 
         m_manifest.upsert(app);
         m_manifest.save();
-        emit installedAppsChanged();
+        notifyInstalledAppsChanged();
         rebuildSearchResults();
         const QString msg = op.type == PendingOp::Update
                                 ? tr("Updated Flatpak %1").arg(app.displayName)
@@ -4177,7 +4337,7 @@ void Backend::executeLocalArchiveInstall(const PendingOp &op) {
 
     m_manifest.upsert(app);
     m_manifest.save();
-    emit installedAppsChanged();
+    notifyInstalledAppsChanged();
     rebuildSearchResults();
     refreshDownloads();
     const QString msg = op.type == PendingOp::Update
@@ -4250,7 +4410,7 @@ void Backend::executeLocalDebInstall(const PendingOp &op) {
 
     m_manifest.upsert(app);
     m_manifest.save();
-    emit installedAppsChanged();
+    notifyInstalledAppsChanged();
     rebuildSearchResults();
     refreshDownloads();
     const QString msg = op.type == PendingOp::Update
@@ -4323,7 +4483,7 @@ void Backend::executeLocalRpmInstall(const PendingOp &op) {
 
     m_manifest.upsert(app);
     m_manifest.save();
-    emit installedAppsChanged();
+    notifyInstalledAppsChanged();
     rebuildSearchResults();
     refreshDownloads();
     const QString msg = op.type == PendingOp::Update
@@ -4770,7 +4930,7 @@ void Backend::finalizeAppImageInstall(const PendingOp &op, const QString &target
     QString saveErr;
     if (!m_manifest.save(&saveErr))
         setError(saveErr);
-    emit installedAppsChanged();
+    notifyInstalledAppsChanged();
     rebuildSearchResults();
     refreshDownloads();
     appendLog("Installed to " + targetPath + "\n");
@@ -5091,7 +5251,7 @@ void Backend::confirmRemovePreviousVersion() {
         m_manifest.save();
     MenuManager::refreshDesktopCaches();
     scanDuplicateMenuEntries();
-    emit installedAppsChanged();
+    notifyInstalledAppsChanged();
     rebuildSearchResults();
     refreshDownloads();
 
@@ -5139,7 +5299,7 @@ void Backend::executeAppImageUninstall(const PendingOp &op) {
     QString saveErr;
     if (!m_manifest.save(&saveErr))
         setError(saveErr);
-    emit installedAppsChanged();
+    notifyInstalledAppsChanged();
     rebuildSearchResults();
     refreshDownloads();
     appendLog("Removed AppImage, icons, and launcher entry for " + op.displayName + "\n");
@@ -5175,7 +5335,7 @@ void Backend::executeLocalOptUninstall(const PendingOp &op) {
     QString saveErr;
     if (!m_manifest.save(&saveErr))
         setError(saveErr);
-    emit installedAppsChanged();
+    notifyInstalledAppsChanged();
     rebuildSearchResults();
     refreshDownloads();
     const QString msg = tr("Uninstalled %1").arg(op.displayName);
@@ -5268,7 +5428,7 @@ void Backend::toggleAppUpdateSelected(const QString &id, bool selected) {
     }
     if (changed) {
         m_manifest.save();
-        emit installedAppsChanged();
+        notifyInstalledAppsChanged();
     }
 }
 
@@ -5282,7 +5442,7 @@ void Backend::selectAllUpdates(bool selected) {
     }
     if (changed) {
         m_manifest.save();
-        emit installedAppsChanged();
+        notifyInstalledAppsChanged();
     }
 }
 
@@ -5305,7 +5465,32 @@ void Backend::updateSelected() {
 
 void Backend::fetchDowngradeVersions(const QString &pkgName, const QString &installedVersion) {
     clearError();
+    const int gen = ++m_downgradeGeneration;
     m_downgradeCandidates.clear();
+    emit downgradeCandidatesChanged();
+
+    if (m_asyncQueries) {
+        QPointer<Backend> self(this);
+        QThread *worker = QThread::create([self, gen, pkgName, installedVersion]() {
+            const auto candidates = FedoraTools::queryDowngradeCandidates(pkgName, installedVersion);
+            QVariantList out;
+            out.reserve(candidates.size());
+            for (const auto &c : candidates)
+                out.append(c.toVariantMap());
+            if (!self)
+                return;
+            QMetaObject::invokeMethod(self, [self, gen, out]() {
+                if (!self || gen != self->m_downgradeGeneration)
+                    return;
+                self->m_downgradeCandidates = out;
+                emit self->downgradeCandidatesChanged();
+            }, Qt::QueuedConnection);
+        });
+        connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+        worker->start();
+        return;
+    }
+
     const auto candidates = FedoraTools::queryDowngradeCandidates(pkgName, installedVersion);
     for (const auto &c : candidates)
         m_downgradeCandidates.append(c.toVariantMap());
@@ -5364,6 +5549,32 @@ void Backend::toggleVersionLock(const QString &pkgName, bool locked) {
 }
 
 void Backend::refreshRepositories() {
+    if (m_asyncQueries) {
+        if (m_loadingRepos)
+            return;
+        m_loadingRepos = true;
+        QPointer<Backend> self(this);
+        QThread *worker = QThread::create([self]() {
+            const auto repos = FedoraTools::queryRepositories();
+            QVariantList out;
+            out.reserve(repos.size());
+            for (const auto &r : repos)
+                out.append(r.toVariantMap());
+            if (!self)
+                return;
+            QMetaObject::invokeMethod(self, [self, out]() {
+                if (!self)
+                    return;
+                self->m_loadingRepos = false;
+                self->m_repositories = out;
+                emit self->repositoriesChanged();
+            }, Qt::QueuedConnection);
+        });
+        connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+        worker->start();
+        return;
+    }
+
     m_repositories.clear();
     for (const auto &r : FedoraTools::queryRepositories())
         m_repositories.append(r.toVariantMap());
@@ -5467,6 +5678,32 @@ void Backend::installRpmFusion(bool freeRepo, bool nonfreeRepo) {
 }
 
 void Backend::refreshDnfHistory() {
+    if (m_asyncQueries) {
+        if (m_loadingHistory)
+            return;
+        m_loadingHistory = true;
+        QPointer<Backend> self(this);
+        QThread *worker = QThread::create([self]() {
+            const auto entries = FedoraTools::queryDnfHistory(30);
+            QVariantList out;
+            out.reserve(entries.size());
+            for (const auto &e : entries)
+                out.append(e.toVariantMap());
+            if (!self)
+                return;
+            QMetaObject::invokeMethod(self, [self, out]() {
+                if (!self)
+                    return;
+                self->m_loadingHistory = false;
+                self->m_dnfHistory = out;
+                emit self->dnfHistoryChanged();
+            }, Qt::QueuedConnection);
+        });
+        connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+        worker->start();
+        return;
+    }
+
     m_dnfHistory.clear();
     for (const auto &e : FedoraTools::queryDnfHistory(30))
         m_dnfHistory.append(e.toVariantMap());
@@ -5495,6 +5732,32 @@ void Backend::undoDnfTransaction(int txId) {
 }
 
 void Backend::refreshRpmConfigDiffs() {
+    if (m_asyncQueries) {
+        if (m_loadingConfigDiffs)
+            return;
+        m_loadingConfigDiffs = true;
+        QPointer<Backend> self(this);
+        QThread *worker = QThread::create([self]() {
+            const auto entries = FedoraTools::scanRpmConfigDiffs();
+            QVariantList out;
+            out.reserve(entries.size());
+            for (const auto &e : entries)
+                out.append(e.toVariantMap());
+            if (!self)
+                return;
+            QMetaObject::invokeMethod(self, [self, out]() {
+                if (!self)
+                    return;
+                self->m_loadingConfigDiffs = false;
+                self->m_rpmConfigDiffs = out;
+                emit self->rpmConfigDiffsChanged();
+            }, Qt::QueuedConnection);
+        });
+        connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+        worker->start();
+        return;
+    }
+
     m_rpmConfigDiffs.clear();
     for (const auto &e : FedoraTools::scanRpmConfigDiffs())
         m_rpmConfigDiffs.append(e.toVariantMap());
@@ -5557,6 +5820,34 @@ void Backend::cleanFlatpakUnused() {
 }
 
 void Backend::refreshFirmware() {
+    if (m_asyncQueries) {
+        if (m_loadingFirmware)
+            return;
+        m_loadingFirmware = true;
+        QPointer<Backend> self(this);
+        QThread *worker = QThread::create([self]() {
+            QString err;
+            const auto devs = FedoraTools::queryFirmwareDevices(&err);
+            QVariantList out;
+            out.reserve(devs.size());
+            for (const auto &d : devs)
+                out.append(d.toVariantMap());
+            if (!self)
+                return;
+            QMetaObject::invokeMethod(self, [self, out, err]() {
+                if (!self)
+                    return;
+                self->m_loadingFirmware = false;
+                self->m_firmwareDevices = out;
+                self->m_firmwareError = err;
+                emit self->firmwareChanged();
+            }, Qt::QueuedConnection);
+        });
+        connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+        worker->start();
+        return;
+    }
+
     m_firmwareDevices.clear();
     m_firmwareError.clear();
     QString err;
@@ -5626,7 +5917,7 @@ bool Backend::saveAppLaunchOptions(const QString &id, const QString &launchEnv, 
     app.launchArgs = launchArgs.trimmed();
     m_manifest.upsert(app);
     m_manifest.save();
-    emit installedAppsChanged();
+    notifyInstalledAppsChanged();
     const QString msg = tr("Saved launch options for %1").arg(app.displayName);
     setStatus(msg);
     showToast(msg, false, false);
