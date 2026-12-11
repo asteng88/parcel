@@ -1,21 +1,20 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.Material
 import QtQuick.Dialogs
 import QtQuick.Layouts
 
 Rectangle {
     id: overlay
-    color: Qt.rgba(0.03, 0.03, 0.05, 0.84)
+    color: theme.scrim
 
     signal dismissed()
 
     function syncAurFields() {
         const acc = backend.aurAccount
         if (!acc) return
-        if (!aurUserField.activeFocus) aurUserField.text = acc.username || ""
-        if (!aurNameField.activeFocus) aurNameField.text = acc.maintainerName || ""
-        if (!aurEmailField.activeFocus) aurEmailField.text = acc.email || ""
+        if (!aurUserField.inputFocus) aurUserField.text = acc.username || ""
+        if (!aurNameField.inputFocus) aurNameField.text = acc.maintainerName || ""
+        if (!aurEmailField.inputFocus) aurEmailField.text = acc.email || ""
     }
 
     onVisibleChanged: {
@@ -79,53 +78,54 @@ Rectangle {
 
     Rectangle {
         anchors.centerIn: parent
-        width: Math.min(parent.width - 48, 640)
-        height: Math.min(parent.height - 48, sheetCol.implicitHeight + 40)
+        width: Math.min(parent.width - 48, 650)
+        height: Math.min(parent.height - 48, sheetCol.implicitHeight + theme.space(36))
         radius: theme.radius
-        color: "#16161c"
-        border.color: "#2c2c38"
-        border.width: 1
+        color: theme.background
+        border.color: theme.popupBorder
+        border.width: Math.max(1, theme.normalBorderWidth)
 
         MouseArea { anchors.fill: parent }
 
         Flickable {
             anchors.fill: parent
-            anchors.margins: 20
+            anchors.margins: theme.space(18)
             contentWidth: width
             contentHeight: sheetCol.implicitHeight
             clip: true
-            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+            ScrollBar.vertical: OmScrollBar { id: optScroll; policy: ScrollBar.AsNeeded }
 
             ColumnLayout {
                 id: sheetCol
-                width: parent.width
-                spacing: 12
+                width: parent.width - (optScroll.visible ? theme.space(14) : 0)
+                spacing: theme.space(12)
 
                 RowLayout {
                     Layout.fillWidth: true
                     ColumnLayout {
                         Layout.fillWidth: true
-                        spacing: 3
-                        Label {
+                        spacing: theme.space(3)
+                        Text {
+                            textFormat: Text.PlainText
                             text: qsTr("Parcel & AUR Options")
-                            color: "#f4f4f8"
-                            font.pixelSize: 17
-                            font.weight: Font.DemiBold
+                            color: theme.foreground
+                            font.family: theme.fontFamily
+                            font.pixelSize: theme.fontHeading
+                            font.bold: true
                         }
-                        Label {
+                        Text {
                             Layout.fillWidth: true
+                            textFormat: Text.PlainText
                             text: qsTr("Startup updates, notifications, launcher defaults, and flags passed to yay and pacman.")
-                            color: "#8c8ca0"
-                            font.pixelSize: 12
+                            color: theme.textDim
+                            font.family: theme.fontFamily
+                            font.pixelSize: theme.fontBodySmall
                             wrapMode: Text.Wrap
                         }
                     }
-                    Label {
+                    OmKeycap {
                         Layout.alignment: Qt.AlignTop
-                        text: "Esc"
-                        color: "#808092"
-                        font.pixelSize: 12
-                        font.family: "monospace"
+                        keyText: "Esc"
                     }
                 }
 
@@ -147,11 +147,12 @@ Rectangle {
                     }
 
                     Layout.fillWidth: true
-                    implicitHeight: rowLayout.implicitHeight + 16
-                    radius: Math.min(6, theme.radius)
-                    color: rowMouse.containsMouse ? "#1e1e27" : "#1a1a22"
-                    border.color: rowMouse.containsMouse ? "#38384a" : "#282834"
-                    border.width: 1
+                    implicitHeight: rowLayout.implicitHeight + theme.space(14)
+                    radius: theme.radius
+                    color: rowMouse.containsMouse ? theme.hoverFill : theme.normalFill
+                    border.color: rowMouse.containsMouse ? theme.hoverBorder : theme.track
+                    border.width: Math.max(1, theme.normalBorderWidth)
+                    Behavior on color { ColorAnimation { duration: theme.duration(120) } }
 
                     MouseArea {
                         id: rowMouse
@@ -164,73 +165,50 @@ Rectangle {
                     RowLayout {
                         id: rowLayout
                         anchors.fill: parent
-                        anchors.leftMargin: 12
-                        anchors.rightMargin: 12
-                        anchors.topMargin: 8
-                        anchors.bottomMargin: 8
-                        spacing: 10
+                        anchors.leftMargin: theme.space(10)
+                        anchors.rightMargin: theme.space(10)
+                        anchors.topMargin: theme.space(7)
+                        anchors.bottomMargin: theme.space(7)
+                        spacing: theme.space(8)
 
-                        Rectangle {
-                            implicitWidth: 18
-                            implicitHeight: 18
-                            radius: Math.min(4, theme.radius)
-                            color: optRow.checked ? theme.accent : "#121218"
-                            border.color: optRow.checked ? theme.accent : "#46465a"
-                            border.width: 1.5
-
-                            Label {
-                                anchors.centerIn: parent
-                                visible: optRow.checked
-                                text: "✓"
-                                color: theme.accentForeground
-                                font.pixelSize: 12
-                                font.weight: Font.Bold
-                            }
+                        OmCheckbox {
+                            checked: optRow.checked
+                            onToggled: optRow.toggled(!optRow.checked)
                         }
 
-                        Label {
+                        Text {
                             Layout.fillWidth: true
+                            textFormat: Text.PlainText
                             text: optRow.label
-                            color: "#ececf4"
-                            font.pixelSize: 13
-                            font.weight: Font.Medium
+                            color: theme.foreground
+                            font.family: theme.fontFamily
+                            font.pixelSize: theme.fontBody
                             elide: Text.ElideRight
                         }
 
-                        Rectangle {
+                        OmBadge {
                             visible: optRow.flagText.length > 0
-                            implicitWidth: flagLbl.implicitWidth + 12
-                            implicitHeight: 22
-                            radius: Math.min(4, theme.radius)
-                            color: "#22222e"
-                            border.color: "#323244"
-                            border.width: 1
-
-                            Label {
-                                id: flagLbl
-                                anchors.centerIn: parent
-                                text: optRow.flagText
-                                color: "#a8b2cc"
-                                font.pixelSize: 11
-                                font.family: "monospace"
-                            }
+                            text: optRow.flagText
+                            tone: "muted"
                         }
 
                         Rectangle {
                             id: infoBadge
-                            implicitWidth: 20
-                            implicitHeight: 20
-                            radius: 10
-                            color: infoMouse.containsMouse ? theme.accent : "#252532"
-                            border.color: infoMouse.containsMouse ? theme.accent : "#3a3a4c"
-                            border.width: 1
+                            implicitWidth: theme.space(20)
+                            implicitHeight: theme.space(20)
+                            radius: theme.smallRadius
+                            color: infoMouse.containsMouse ? theme.hoverFill : theme.normalFill
+                            border.color: infoMouse.containsMouse ? theme.accentColor : theme.normalBorder
+                            border.width: Math.max(1, theme.normalBorderWidth)
 
-                            Label {
+                            Text {
                                 anchors.centerIn: parent
+                                textFormat: Text.PlainText
                                 text: "?"
-                                color: infoMouse.containsMouse ? theme.accentForeground : "#b8b8cc"
-                                font.pixelSize: 11
-                                font.weight: Font.Bold
+                                color: infoMouse.containsMouse ? theme.accentColor : theme.textDim
+                                font.family: theme.fontFamily
+                                font.pixelSize: theme.fontCaption
+                                font.bold: true
                             }
 
                             MouseArea {
@@ -254,21 +232,23 @@ Rectangle {
                         delay: (optRow.pinnedTip || infoMouse.containsMouse) ? 80 : 400
                         timeout: -1
                         width: 340
-                        padding: 10
+                        padding: theme.space(10)
                         text: optRow.tooltipText
 
-                        contentItem: Label {
+                        contentItem: Text {
+                            textFormat: Text.PlainText
                             text: rowTip.text
-                            color: "#ececf4"
-                            font.pixelSize: 12
+                            color: theme.foreground
+                            font.family: theme.fontFamily
+                            font.pixelSize: theme.fontBodySmall
                             wrapMode: Text.WordWrap
                         }
 
                         background: Rectangle {
-                            color: "#20202b"
-                            border.color: "#3e3e52"
-                            border.width: 1
-                            radius: Math.min(6, theme.radius)
+                            color: theme.tooltipBackground
+                            border.color: theme.tooltipBorder
+                            border.width: Math.max(1, theme.normalBorderWidth)
+                            radius: theme.radius
                         }
                     }
                 }
@@ -276,298 +256,157 @@ Rectangle {
                 // AUR Publishing Account Setup & Credentials Backup
                 RowLayout {
                     Layout.fillWidth: true
-                    Layout.topMargin: 2
-                    spacing: 8
+                    Layout.topMargin: theme.space(2)
+                    spacing: theme.space(8)
 
-                    Label {
+                    Text {
+                        textFormat: Text.PlainText
                         text: qsTr("AUR Publishing Account (Share Converted Packages)")
-                        color: "#9a9ab0"
-                        font.pixelSize: 11
-                        font.weight: Font.Bold
+                        color: theme.textDim
+                        font.family: theme.fontFamily
+                        font.pixelSize: theme.fontCaption
+                        font.bold: true
                     }
 
                     Item { Layout.fillWidth: true }
 
-                    Rectangle {
-                        implicitWidth: aurStatusPillLbl.implicitWidth + 12
-                        implicitHeight: 20
-                        radius: Math.min(4, theme.radius)
-                        color: backend.aurAccount.verified
-                               ? "#1c2e20"
-                               : (backend.aurAccountReady ? "#2b2517" : "#22222c")
-                        Label {
-                            id: aurStatusPillLbl
-                            anchors.centerIn: parent
-                            text: backend.aurAccount.verified
-                                  ? qsTr("Verified")
-                                  : (backend.aurAccountReady ? qsTr("Key Ready") : qsTr("Not Configured"))
-                            color: backend.aurAccount.verified
-                                   ? "#8ce09b"
-                                   : (backend.aurAccountReady ? "#e6c878" : "#9898aa")
-                            font.pixelSize: 10
-                            font.weight: Font.Bold
-                        }
+                    OmBadge {
+                        text: backend.aurAccount.verified
+                              ? qsTr("Verified")
+                              : (backend.aurAccountReady ? qsTr("Key Ready") : qsTr("Not Configured"))
+                        tone: backend.aurAccount.verified
+                              ? "success"
+                              : (backend.aurAccountReady ? "warning" : "muted")
                     }
                 }
 
-                Rectangle {
+                OmCard {
                     Layout.fillWidth: true
-                    implicitHeight: aurSetupCol.implicitHeight + 22
-                    radius: Math.min(6, theme.radius)
-                    color: "#1a1a22"
-                    border.color: "#2b2b38"
-                    border.width: 1
+                    implicitHeight: aurSetupCol.implicitHeight + theme.space(20)
 
                     ColumnLayout {
                         id: aurSetupCol
                         anchors.fill: parent
-                        anchors.margins: 11
-                        spacing: 9
+                        anchors.margins: theme.space(10)
+                        spacing: theme.space(9)
 
-                        Label {
+                        Text {
                             Layout.fillWidth: true
+                            textFormat: Text.PlainText
                             text: qsTr("Publish verified converted pacman packages to the AUR so any Arch or Omarchy user can install them. Auto-Setup generates an Ed25519 SSH key, configures ~/.ssh/config, backs up your credentials (mode 0600), copies your public key, and opens aur.archlinux.org/register.")
-                            color: "#9aa0b4"
-                            font.pixelSize: 11
+                            color: theme.textDim
+                            font.family: theme.fontFamily
+                            font.pixelSize: theme.fontCaption
                             wrapMode: Text.Wrap
                             lineHeight: 1.3
                         }
 
                         RowLayout {
                             Layout.fillWidth: true
-                            spacing: 10
+                            spacing: theme.space(10)
 
                             ColumnLayout {
                                 Layout.fillWidth: true
                                 Layout.preferredWidth: 1
-                                spacing: 4
-                                Label { text: qsTr("AUR Username"); color: "#b6b8ca"; font.pixelSize: 11 }
-                                Rectangle {
+                                spacing: theme.space(4)
+                                Text {
+                                    textFormat: Text.PlainText
+                                    text: qsTr("AUR Username")
+                                    color: theme.textDim
+                                    font.family: theme.fontFamily
+                                    font.pixelSize: theme.fontCaption
+                                    font.bold: true
+                                }
+                                OmTextField {
+                                    id: aurUserField
                                     Layout.fillWidth: true
-                                    Layout.preferredHeight: 34
-                                    radius: Math.min(4, theme.radius)
-                                    color: "#101015"
-                                    border.color: aurUserField.activeFocus ? theme.accent : "#2c2c38"
-                                    border.width: 1
-                                    clip: true
-
-                                    MouseArea {
-                                        anchors.fill: parent
-                                        cursorShape: Qt.IBeamCursor
-                                        onClicked: aurUserField.forceActiveFocus()
-                                    }
-
-                                    TextInput {
-                                        id: aurUserField
-                                        anchors.fill: parent
-                                        anchors.leftMargin: 10
-                                        anchors.rightMargin: 10
-                                        verticalAlignment: TextInput.AlignVCenter
-                                        color: "#f2f2f8"
-                                        selectionColor: theme.accent
-                                        selectedTextColor: theme.accentForeground
-                                        font.pixelSize: 12
-                                        selectByMouse: true
-                                        clip: true
-                                        Text {
-                                            anchors.fill: parent
-                                            verticalAlignment: Text.AlignVCenter
-                                            visible: aurUserField.text.length === 0
-                                            text: qsTr("e.g. myuser")
-                                            color: "#5f6072"
-                                            font.pixelSize: 12
-                                            elide: Text.ElideRight
-                                        }
-                                    }
+                                    placeholderText: qsTr("e.g. myuser")
                                 }
                             }
 
                             ColumnLayout {
                                 Layout.fillWidth: true
                                 Layout.preferredWidth: 1
-                                spacing: 4
-                                Label { text: qsTr("Maintainer Name"); color: "#b6b8ca"; font.pixelSize: 11 }
-                                Rectangle {
+                                spacing: theme.space(4)
+                                Text {
+                                    textFormat: Text.PlainText
+                                    text: qsTr("Maintainer Name")
+                                    color: theme.textDim
+                                    font.family: theme.fontFamily
+                                    font.pixelSize: theme.fontCaption
+                                    font.bold: true
+                                }
+                                OmTextField {
+                                    id: aurNameField
                                     Layout.fillWidth: true
-                                    Layout.preferredHeight: 34
-                                    radius: Math.min(4, theme.radius)
-                                    color: "#101015"
-                                    border.color: aurNameField.activeFocus ? theme.accent : "#2c2c38"
-                                    border.width: 1
-                                    clip: true
-
-                                    MouseArea {
-                                        anchors.fill: parent
-                                        cursorShape: Qt.IBeamCursor
-                                        onClicked: aurNameField.forceActiveFocus()
-                                    }
-
-                                    TextInput {
-                                        id: aurNameField
-                                        anchors.fill: parent
-                                        anchors.leftMargin: 10
-                                        anchors.rightMargin: 10
-                                        verticalAlignment: TextInput.AlignVCenter
-                                        color: "#f2f2f8"
-                                        selectionColor: theme.accent
-                                        selectedTextColor: theme.accentForeground
-                                        font.pixelSize: 12
-                                        selectByMouse: true
-                                        clip: true
-                                        Text {
-                                            anchors.fill: parent
-                                            verticalAlignment: Text.AlignVCenter
-                                            visible: aurNameField.text.length === 0
-                                            text: qsTr("Your Name")
-                                            color: "#5f6072"
-                                            font.pixelSize: 12
-                                            elide: Text.ElideRight
-                                        }
-                                    }
+                                    placeholderText: qsTr("Your Name")
                                 }
                             }
                         }
 
                         ColumnLayout {
                             Layout.fillWidth: true
-                            spacing: 4
-                            Label { text: qsTr("Email"); color: "#b6b8ca"; font.pixelSize: 11 }
-                            Rectangle {
+                            spacing: theme.space(4)
+                            Text {
+                                textFormat: Text.PlainText
+                                text: qsTr("Email")
+                                color: theme.textDim
+                                font.family: theme.fontFamily
+                                font.pixelSize: theme.fontCaption
+                                font.bold: true
+                            }
+                            OmTextField {
+                                id: aurEmailField
                                 Layout.fillWidth: true
-                                Layout.preferredHeight: 34
-                                radius: Math.min(4, theme.radius)
-                                color: "#101015"
-                                border.color: aurEmailField.activeFocus ? theme.accent : "#2c2c38"
-                                border.width: 1
-                                clip: true
-
-                                MouseArea {
-                                    anchors.fill: parent
-                                    cursorShape: Qt.IBeamCursor
-                                    onClicked: aurEmailField.forceActiveFocus()
-                                }
-
-                                TextInput {
-                                    id: aurEmailField
-                                    anchors.fill: parent
-                                    anchors.leftMargin: 10
-                                    anchors.rightMargin: 10
-                                    verticalAlignment: TextInput.AlignVCenter
-                                    color: "#f2f2f8"
-                                    selectionColor: theme.accent
-                                    selectedTextColor: theme.accentForeground
-                                    font.pixelSize: 12
-                                    selectByMouse: true
-                                    clip: true
-                                    Text {
-                                        anchors.fill: parent
-                                        verticalAlignment: Text.AlignVCenter
-                                        visible: aurEmailField.text.length === 0
-                                        text: qsTr("you@example.com")
-                                        color: "#5f6072"
-                                        font.pixelSize: 12
-                                        elide: Text.ElideRight
-                                    }
-                                }
+                                placeholderText: qsTr("you@example.com")
                             }
                         }
 
-                        // Primary Auto-Setup + Save + Test + Copy row
+                        // Primary Auto-Setup + Save + Test row
                         RowLayout {
                             Layout.fillWidth: true
-                            spacing: 6
+                            spacing: theme.space(6)
 
-                            Rectangle {
+                            OmButton {
                                 Layout.fillWidth: true
-                                implicitHeight: 34
-                                radius: theme.radius
-                                color: theme.accent
-                                opacity: autoSetupMouse.containsMouse ? 0.9 : 1.0
-
-                                Label {
-                                    anchors.centerIn: parent
-                                    text: backend.aurAccount.hasKey
-                                          ? qsTr("Auto-Setup / Open AUR Register")
-                                          : qsTr("Auto-Setup New AUR Account")
-                                    color: theme.accentForeground
-                                    font.pixelSize: 12
-                                    font.weight: Font.DemiBold
-                                }
-
-                                MouseArea {
-                                    id: autoSetupMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: backend.autoSetupAurAccount(aurUserField.text, aurNameField.text, aurEmailField.text, true)
-                                }
+                                primary: true
+                                compact: true
+                                text: backend.aurAccount.hasKey
+                                      ? qsTr("Auto-Setup / Open AUR Register")
+                                      : qsTr("Auto-Setup New AUR Account")
+                                onClicked: backend.autoSetupAurAccount(aurUserField.text, aurNameField.text, aurEmailField.text, true)
                             }
 
-                            Rectangle {
-                                implicitWidth: saveProfLbl.implicitWidth + 16
-                                implicitHeight: 34
-                                radius: theme.radius
-                                color: saveProfMouse.containsMouse ? "#282834" : "#20202a"
-                                border.color: "#323242"
-                                border.width: 1
-                                Label {
-                                    id: saveProfLbl
-                                    anchors.centerIn: parent
-                                    text: qsTr("Save")
-                                    color: "#dcdce8"
-                                    font.pixelSize: 12
-                                }
-                                MouseArea {
-                                    id: saveProfMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: backend.saveAurAccount(aurUserField.text, aurNameField.text, aurEmailField.text)
-                                }
+                            OmButton {
+                                compact: true
+                                text: qsTr("Save")
+                                onClicked: backend.saveAurAccount(aurUserField.text, aurNameField.text, aurEmailField.text)
                             }
 
-                            Rectangle {
+                            OmButton {
                                 visible: Boolean(backend.aurAccount.hasKey)
-                                implicitWidth: testConnLbl.implicitWidth + 16
-                                implicitHeight: 34
-                                radius: theme.radius
-                                color: testConnMouse.containsMouse ? "#283630" : "#1d2724"
-                                border.color: "#355046"
-                                border.width: 1
-                                Label {
-                                    id: testConnLbl
-                                    anchors.centerIn: parent
-                                    text: backend.aurTestingConnection ? qsTr("Testing…") : qsTr("Test SSH")
-                                    color: "#a8e6c0"
-                                    font.pixelSize: 12
-                                    font.weight: Font.Medium
-                                }
-                                MouseArea {
-                                    id: testConnMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    enabled: !backend.aurTestingConnection
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: backend.testAurConnection()
-                                }
+                                compact: true
+                                enabled: !backend.aurTestingConnection
+                                text: backend.aurTestingConnection ? qsTr("Testing…") : qsTr("Test SSH")
+                                onClicked: backend.testAurConnection()
                             }
                         }
 
-                        // SSH Public Key box (when generated or imported)
+                        // SSH Public Key box
                         Rectangle {
                             visible: Boolean(backend.aurAccount.publicKey)
                             Layout.fillWidth: true
-                            implicitHeight: pubKeyRow.implicitHeight + 12
-                            radius: Math.min(4, theme.radius)
-                            color: "#0e0e13"
-                            border.color: "#252531"
+                            implicitHeight: pubKeyRow.implicitHeight + theme.space(12)
+                            radius: theme.smallRadius
+                            color: theme.darkBackground
+                            border.color: theme.track
                             border.width: 1
 
                             RowLayout {
                                 id: pubKeyRow
                                 anchors.fill: parent
-                                anchors.margins: 6
-                                spacing: 8
+                                anchors.margins: theme.space(6)
+                                spacing: theme.space(8)
 
                                 TextEdit {
                                     Layout.fillWidth: true
@@ -575,148 +414,86 @@ Rectangle {
                                     selectByMouse: true
                                     wrapMode: TextEdit.WrapAnywhere
                                     text: backend.aurAccount.publicKey || ""
-                                    color: "#8e9ab6"
-                                    font.family: "monospace"
-                                    font.pixelSize: 10
+                                    color: theme.textDim
+                                    selectionColor: theme.selectionFill
+                                    selectedTextColor: theme.foreground
+                                    font.family: theme.fontFamily
+                                    font.pixelSize: theme.fontCaption
                                 }
 
-                                Rectangle {
-                                    implicitWidth: copyKeyLbl.implicitWidth + 14
-                                    implicitHeight: 26
-                                    radius: Math.min(4, theme.radius)
-                                    color: copyKeyMouse.containsMouse ? "#2c2c3c" : "#22222e"
-                                    border.color: "#363648"
-                                    border.width: 1
-                                    Label {
-                                        id: copyKeyLbl
-                                        anchors.centerIn: parent
-                                        text: qsTr("Copy Key")
-                                        color: "#dcdce8"
-                                        font.pixelSize: 11
-                                    }
-                                    MouseArea {
-                                        id: copyKeyMouse
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: backend.copyAurPublicKey()
-                                    }
+                                OmButton {
+                                    compact: true
+                                    text: qsTr("Copy Key")
+                                    onClicked: backend.copyAurPublicKey()
                                 }
                             }
                         }
 
-                        Label {
+                        Text {
                             visible: backend.aurTestStatus.length > 0
                             Layout.fillWidth: true
+                            textFormat: Text.PlainText
                             text: backend.aurTestStatus
-                            color: backend.aurAccount.verified ? "#8ce09b" : "#d8be7c"
-                            font.pixelSize: 11
+                            color: backend.aurAccount.verified ? theme.success : theme.warning
+                            font.family: theme.fontFamily
+                            font.pixelSize: theme.fontCaption
                             wrapMode: Text.Wrap
                         }
 
                         // Backup & Import Credentials row
                         RowLayout {
                             Layout.fillWidth: true
-                            spacing: 6
+                            spacing: theme.space(6)
 
-                            Rectangle {
-                                implicitWidth: expCredLbl.implicitWidth + 16
-                                implicitHeight: 30
-                                radius: theme.radius
-                                color: expCredMouse.containsMouse ? "#282834" : "#1e1e27"
-                                border.color: "#323242"
-                                border.width: 1
-                                opacity: backend.aurAccount.hasKey ? 1.0 : 0.45
-                                Label {
-                                    id: expCredLbl
-                                    anchors.centerIn: parent
-                                    text: qsTr("Export Credentials Backup…")
-                                    color: "#d4d4e4"
-                                    font.pixelSize: 11
-                                }
-                                MouseArea {
-                                    id: expCredMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    enabled: Boolean(backend.aurAccount.hasKey)
-                                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                                    onClicked: exportCredsDialog.open()
-                                }
+                            OmButton {
+                                compact: true
+                                enabled: Boolean(backend.aurAccount.hasKey)
+                                text: qsTr("Export Credentials Backup…")
+                                onClicked: exportCredsDialog.open()
                             }
 
-                            Rectangle {
-                                implicitWidth: impCredLbl.implicitWidth + 16
-                                implicitHeight: 30
-                                radius: theme.radius
-                                color: impCredMouse.containsMouse ? "#282834" : "#1e1e27"
-                                border.color: "#323242"
-                                border.width: 1
-                                Label {
-                                    id: impCredLbl
-                                    anchors.centerIn: parent
-                                    text: qsTr("Import Credentials…")
-                                    color: "#d4d4e4"
-                                    font.pixelSize: 11
-                                }
-                                MouseArea {
-                                    id: impCredMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: importCredsDialog.open()
-                                }
+                            OmButton {
+                                compact: true
+                                text: qsTr("Import Credentials…")
+                                onClicked: importCredsDialog.open()
                             }
 
-                            Rectangle {
+                            OmButton {
                                 visible: Boolean(backend.aurAccount.backupPath)
-                                implicitWidth: openBkLbl.implicitWidth + 14
-                                implicitHeight: 30
-                                radius: theme.radius
-                                color: openBkMouse.containsMouse ? "#282834" : "#1e1e27"
-                                border.color: "#323242"
-                                border.width: 1
-                                Label {
-                                    id: openBkLbl
-                                    anchors.centerIn: parent
-                                    text: qsTr("Show Backup")
-                                    color: "#a8b2cc"
-                                    font.pixelSize: 11
-                                }
-                                MouseArea {
-                                    id: openBkMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: backend.openLocalFolder(backend.aurAccount.backupPath)
-                                }
+                                compact: true
+                                text: qsTr("Show Backup")
+                                onClicked: backend.openLocalFolder(backend.aurAccount.backupPath)
                             }
 
                             Item { Layout.fillWidth: true }
                         }
 
-                        Label {
+                        Text {
                             visible: Boolean(backend.aurAccount.backupPath)
                             Layout.fillWidth: true
+                            textFormat: Text.PlainText
                             text: qsTr("Saved backup (0600, keep private): %1").arg(backend.aurAccount.backupPath || "")
-                            color: "#7c8498"
-                            font.family: "monospace"
-                            font.pixelSize: 10
+                            color: theme.textFaint
+                            font.family: theme.fontFamily
+                            font.pixelSize: theme.fontCaption
                             wrapMode: Text.WrapAnywhere
                         }
                     }
                 }
 
                 // General behavior
-                Label {
+                Text {
+                    textFormat: Text.PlainText
                     text: qsTr("General & Notifications")
-                    color: "#9a9ab0"
-                    font.pixelSize: 11
-                    font.weight: Font.Bold
+                    color: theme.textDim
+                    font.family: theme.fontFamily
+                    font.pixelSize: theme.fontCaption
+                    font.bold: true
                 }
 
                 ColumnLayout {
                     Layout.fillWidth: true
-                    spacing: 6
+                    spacing: theme.space(6)
 
                     OptionRow {
                         label: qsTr("Check for updates on startup")
@@ -744,17 +521,19 @@ Rectangle {
                 }
 
                 // AUR / yay flags
-                Label {
-                    Layout.topMargin: 4
+                Text {
+                    Layout.topMargin: theme.space(4)
+                    textFormat: Text.PlainText
                     text: qsTr("AUR & Pacman Flags")
-                    color: "#9a9ab0"
-                    font.pixelSize: 11
-                    font.weight: Font.Bold
+                    color: theme.textDim
+                    font.family: theme.fontFamily
+                    font.pixelSize: theme.fontCaption
+                    font.bold: true
                 }
 
                 ColumnLayout {
                     Layout.fillWidth: true
-                    spacing: 6
+                    spacing: theme.space(6)
 
                     OptionRow {
                         label: qsTr("Clean build AUR packages")
@@ -806,32 +585,32 @@ Rectangle {
                 }
 
                 // Arch & Omarchy System Maintenance
-                Label {
-                    Layout.topMargin: 4
+                Text {
+                    Layout.topMargin: theme.space(4)
+                    textFormat: Text.PlainText
                     text: qsTr("Arch & Omarchy Maintenance")
-                    color: "#9a9ab0"
-                    font.pixelSize: 11
-                    font.weight: Font.Bold
+                    color: theme.textDim
+                    font.family: theme.fontFamily
+                    font.pixelSize: theme.fontCaption
+                    font.bold: true
                 }
 
-                Rectangle {
+                OmCard {
                     Layout.fillWidth: true
-                    implicitHeight: maintCol.implicitHeight + 20
-                    radius: Math.min(6, theme.radius)
-                    color: "#1a1a22"
-                    border.color: "#2b2b38"
-                    border.width: 1
+                    implicitHeight: maintCol.implicitHeight + theme.space(20)
 
                     ColumnLayout {
                         id: maintCol
                         anchors.fill: parent
-                        anchors.margins: 10
-                        spacing: 8
+                        anchors.margins: theme.space(10)
+                        spacing: theme.space(8)
 
-                        Label {
+                        Text {
                             Layout.fillWidth: true
-                            color: "#9aa0b4"
-                            font.pixelSize: 11
+                            textFormat: Text.PlainText
+                            color: theme.textDim
+                            font.family: theme.fontFamily
+                            font.pixelSize: theme.fontCaption
                             wrapMode: Text.Wrap
                             text: {
                                 const m = backend.maintenanceInfo || {}
@@ -844,89 +623,33 @@ Rectangle {
 
                         RowLayout {
                             Layout.fillWidth: true
-                            spacing: 6
+                            spacing: theme.space(6)
 
-                            Rectangle {
+                            OmButton {
                                 property bool hasOrphans: Boolean(backend.maintenanceInfo && (backend.maintenanceInfo.orphanCount || 0) > 0)
                                 Layout.fillWidth: true
-                                implicitHeight: 32
-                                radius: theme.radius
-                                color: orphMouse.containsMouse && hasOrphans && !backend.busy ? "#3a2228" : "#221a1e"
-                                border.color: hasOrphans ? "#5c2e38" : "#2d2d38"
-                                border.width: 1
-                                opacity: hasOrphans && !backend.busy ? 1.0 : 0.5
-
-                                Label {
-                                    anchors.centerIn: parent
-                                    text: qsTr("Remove Orphans (%1)").arg(backend.maintenanceInfo ? (backend.maintenanceInfo.orphanCount || 0) : 0)
-                                    color: parent.hasOrphans ? "#f2a4b0" : "#88889c"
-                                    font.pixelSize: 11
-                                    font.weight: Font.Medium
-                                }
-
-                                MouseArea {
-                                    id: orphMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    enabled: parent.hasOrphans && !backend.busy
-                                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                                    onClicked: backend.removeOrphanPackages()
-                                }
+                                compact: true
+                                urgent: hasOrphans
+                                enabled: hasOrphans && !backend.busy
+                                text: qsTr("Remove Orphans (%1)").arg(backend.maintenanceInfo ? (backend.maintenanceInfo.orphanCount || 0) : 0)
+                                onClicked: backend.removeOrphanPackages()
                             }
 
-                            Rectangle {
+                            OmButton {
                                 Layout.fillWidth: true
-                                implicitHeight: 32
-                                radius: theme.radius
-                                color: cacheMouse.containsMouse && !backend.busy ? "#282834" : "#1e1e27"
-                                border.color: "#323242"
-                                border.width: 1
-                                opacity: !backend.busy ? 1.0 : 0.5
-
-                                Label {
-                                    anchors.centerIn: parent
-                                    text: qsTr("Clean Caches")
-                                    color: "#dcdce8"
-                                    font.pixelSize: 11
-                                    font.weight: Font.Medium
-                                }
-
-                                MouseArea {
-                                    id: cacheMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    enabled: !backend.busy
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: backend.cleanPackageCaches()
-                                }
+                                compact: true
+                                enabled: !backend.busy
+                                text: qsTr("Clean Caches")
+                                onClicked: backend.cleanPackageCaches()
                             }
 
-                            Rectangle {
+                            OmButton {
                                 visible: Boolean(backend.maintenanceInfo && backend.maintenanceInfo.snapperAvailable)
                                 Layout.fillWidth: true
-                                implicitHeight: 32
-                                radius: theme.radius
-                                color: snapMouse.containsMouse && !backend.busy ? "#24342d" : "#1a2621"
-                                border.color: "#345245"
-                                border.width: 1
-                                opacity: !backend.busy ? 1.0 : 0.5
-
-                                Label {
-                                    anchors.centerIn: parent
-                                    text: qsTr("Create Snapshot")
-                                    color: "#a8e6c0"
-                                    font.pixelSize: 11
-                                    font.weight: Font.Medium
-                                }
-
-                                MouseArea {
-                                    id: snapMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    enabled: !backend.busy
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: backend.createSystemSnapshot()
-                                }
+                                compact: true
+                                enabled: !backend.busy
+                                text: qsTr("Create Snapshot")
+                                onClicked: backend.createSystemSnapshot()
                             }
                         }
                     }
@@ -935,20 +658,21 @@ Rectangle {
                 // Live command preview
                 Rectangle {
                     Layout.fillWidth: true
-                    implicitHeight: cmdPreviewLbl.implicitHeight + 16
-                    radius: Math.min(6, theme.radius)
-                    color: "#0e0e13"
-                    border.color: "#252531"
+                    implicitHeight: cmdPreviewLbl.implicitHeight + theme.space(16)
+                    radius: theme.radius
+                    color: theme.darkBackground
+                    border.color: theme.track
                     border.width: 1
 
-                    Label {
+                    Text {
                         id: cmdPreviewLbl
                         anchors.fill: parent
-                        anchors.margins: 8
+                        anchors.margins: theme.space(8)
+                        textFormat: Text.PlainText
                         text: "$ " + overlay.previewYayCommand()
-                        color: "#8e96ae"
-                        font.family: "monospace"
-                        font.pixelSize: 11
+                        color: theme.textDim
+                        font.family: theme.fontFamily
+                        font.pixelSize: theme.fontCaption
                         wrapMode: Text.WrapAnywhere
                     }
                 }
@@ -956,59 +680,21 @@ Rectangle {
                 // Footer buttons
                 RowLayout {
                     Layout.fillWidth: true
-                    Layout.topMargin: 2
+                    Layout.topMargin: theme.space(2)
 
-                    Rectangle {
-                        implicitWidth: resetLbl.implicitWidth + 20
-                        implicitHeight: 32
-                        radius: theme.radius
-                        color: resetMouse.containsMouse ? "#262632" : "#1d1d26"
-                        border.color: "#323242"
-                        border.width: 1
-
-                        Label {
-                            id: resetLbl
-                            anchors.centerIn: parent
-                            text: qsTr("Reset Defaults")
-                            color: "#c8c8d8"
-                            font.pixelSize: 12
-                            font.weight: Font.Medium
-                        }
-
-                        MouseArea {
-                            id: resetMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: backend.resetAurOptions()
-                        }
+                    OmButton {
+                        compact: true
+                        text: qsTr("Reset Defaults")
+                        onClicked: backend.resetAurOptions()
                     }
 
                     Item { Layout.fillWidth: true }
 
-                    Rectangle {
-                        implicitWidth: doneLbl.implicitWidth + 28
-                        implicitHeight: 32
-                        radius: theme.radius
-                        color: theme.accent
-                        opacity: doneMouse.containsMouse ? 0.9 : 1.0
-
-                        Label {
-                            id: doneLbl
-                            anchors.centerIn: parent
-                            text: qsTr("Done")
-                            color: theme.accentForeground
-                            font.pixelSize: 13
-                            font.weight: Font.DemiBold
-                        }
-
-                        MouseArea {
-                            id: doneMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: overlay.dismissed()
-                        }
+                    OmButton {
+                        primary: true
+                        compact: true
+                        text: qsTr("Done")
+                        onClicked: overlay.dismissed()
                     }
                 }
             }

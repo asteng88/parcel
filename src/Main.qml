@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.Material
 import QtQuick.Dialogs
 import QtQuick.Layouts
 
@@ -12,11 +11,11 @@ ApplicationWindow {
     minimumHeight: 520
     visible: true
     title: "Parcel"
-    color: "#0e0e10"
+    color: theme.background
+    font.family: theme.fontFamily
+    font.pixelSize: theme.fontBody
 
-    Material.theme: Material.Dark
-    Material.accent: theme.accent
-    Material.roundedScale: theme.radius
+    Behavior on color { ColorAnimation { duration: theme.duration(280); easing.type: Easing.InOutQuad } }
 
     property int activeTab: 0 // 0 = Installed, 1 = Discover, 2 = Downloads
     property bool helpVisible: false
@@ -26,7 +25,7 @@ ApplicationWindow {
     property int selectedSearchIndex: 0
     property int selectedDownloadIndex: 0
     property var pendingScriptItem: null
-    property bool typingActive: searchField.activeFocus || authDialog.opened || confirmDialog.opened || previousVersionDialog.opened || onlineSourceDialog.opened || aurPublishDialog.opened || duplicateMenuDialog.opened || pkgbuildDialog.opened || win.optionsVisible
+    property bool typingActive: searchField.inputFocus || authDialog.opened || confirmDialog.opened || previousVersionDialog.opened || onlineSourceDialog.opened || aurPublishDialog.opened || duplicateMenuDialog.opened || pkgbuildDialog.opened || win.optionsVisible
 
     property var selectedInstalledApp: {
         const list = backend.installedApps
@@ -211,9 +210,9 @@ ApplicationWindow {
     Shortcut { sequence: "Q"; context: Qt.ApplicationShortcut; enabled: !win.typingActive; onActivated: win.requestQuit() }
     Shortcut { sequence: "Ctrl+Q"; context: Qt.ApplicationShortcut; onActivated: win.requestQuit() }
     Shortcut { sequence: "Space"; context: Qt.ApplicationShortcut; enabled: !win.typingActive && !win.helpVisible && !win.optionsVisible; onActivated: win.runPrimaryAction() }
-    Shortcut { sequence: "/"; context: Qt.ApplicationShortcut; enabled: !win.typingActive; onActivated: { win.helpVisible = false; win.optionsVisible = false; win.activeTab = 1; searchField.forceActiveFocus(); searchField.selectAll() } }
-    Shortcut { sequence: "Ctrl+F"; context: Qt.ApplicationShortcut; onActivated: { win.helpVisible = false; win.optionsVisible = false; win.activeTab = 1; searchField.forceActiveFocus(); searchField.selectAll() } }
-    Shortcut { sequence: "Ctrl+K"; context: Qt.ApplicationShortcut; onActivated: { win.helpVisible = false; win.optionsVisible = false; win.activeTab = 1; searchField.forceActiveFocus(); searchField.selectAll() } }
+    Shortcut { sequence: "/"; context: Qt.ApplicationShortcut; enabled: !win.typingActive; onActivated: { win.helpVisible = false; win.optionsVisible = false; win.activeTab = 1; searchField.forceInputFocus(); searchField.selectAll() } }
+    Shortcut { sequence: "Ctrl+F"; context: Qt.ApplicationShortcut; onActivated: { win.helpVisible = false; win.optionsVisible = false; win.activeTab = 1; searchField.forceInputFocus(); searchField.selectAll() } }
+    Shortcut { sequence: "Ctrl+K"; context: Qt.ApplicationShortcut; onActivated: { win.helpVisible = false; win.optionsVisible = false; win.activeTab = 1; searchField.forceInputFocus(); searchField.selectAll() } }
     Shortcut { sequence: "1"; context: Qt.ApplicationShortcut; enabled: !win.typingActive; onActivated: { win.helpVisible = false; win.optionsVisible = false; win.activeTab = 0 } }
     Shortcut { sequence: "2"; context: Qt.ApplicationShortcut; enabled: !win.typingActive; onActivated: { win.helpVisible = false; win.optionsVisible = false; win.activeTab = 1 } }
     Shortcut { sequence: "3"; context: Qt.ApplicationShortcut; enabled: !win.typingActive; onActivated: { win.helpVisible = false; win.optionsVisible = false; win.activeTab = 2; backend.refreshDownloads() } }
@@ -264,11 +263,68 @@ ApplicationWindow {
                 win.optionsVisible = false
             } else if (win.helpVisible) {
                 win.helpVisible = false
-            } else if (searchField.activeFocus) {
+            } else if (searchField.inputFocus) {
                 rootContent.forceActiveFocus()
             } else if (win.logVisible) {
                 win.logVisible = false
             }
+        }
+    }
+
+    // Native Omarchy underline tab button (spec/components/navigation.md: Tabs)
+    component NavTab: Rectangle {
+        id: navTab
+        property string label: ""
+        property int badgeCount: 0
+        property bool badgeAccent: false
+        property bool selected: false
+        signal activated()
+
+        readonly property bool hot: navMouse.containsMouse
+
+        implicitWidth: navRow.implicitWidth + theme.space(22)
+        Layout.fillHeight: true
+        color: navMouse.pressed ? theme.pressedFill : (hot ? theme.hoverFill : "transparent")
+        Behavior on color { ColorAnimation { duration: theme.duration(120) } }
+
+        RowLayout {
+            id: navRow
+            anchors.centerIn: parent
+            spacing: theme.space(6)
+
+            Text {
+                textFormat: Text.PlainText
+                text: navTab.label
+                color: navTab.selected ? theme.selectedText : (navTab.hot ? theme.foreground : theme.textDim)
+                font.family: theme.fontFamily
+                font.pixelSize: theme.fontBody
+                font.bold: navTab.selected
+            }
+
+            OmBadge {
+                visible: navTab.badgeCount > 0
+                text: win.formatCount(navTab.badgeCount, translator.language)
+                tone: navTab.badgeAccent ? "accent" : (navTab.selected ? "accent" : "")
+                filled: navTab.badgeAccent
+            }
+        }
+
+        // Accent bottom bar marks the active tab (Omarchy Tabs pattern)
+        Rectangle {
+            visible: navTab.selected
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            height: theme.space(2)
+            color: theme.accentColor
+        }
+
+        MouseArea {
+            id: navMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: navTab.activated()
         }
     }
 
@@ -283,164 +339,78 @@ ApplicationWindow {
             anchors.fill: parent
             spacing: 0
 
-            // Top bar
+            // Top bar (window chrome on darkBackground, hairline track divider)
             Rectangle {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 60
-                color: "#141418"
+                Layout.preferredHeight: theme.space(48)
+                color: theme.darkBackground
+                Behavior on color { ColorAnimation { duration: theme.duration(280); easing.type: Easing.InOutQuad } }
 
                 RowLayout {
                     anchors.fill: parent
-                    anchors.leftMargin: 20
-                    anchors.rightMargin: 20
-                    spacing: 14
+                    anchors.leftMargin: theme.space(18)
+                    anchors.rightMargin: theme.space(18)
+                    spacing: theme.space(10)
 
                     // Brand mark + title
                     RowLayout {
-                        spacing: 10
+                        spacing: theme.space(8)
                         Image {
                             source: "qrc:/parcel.png"
-                            Layout.preferredWidth: 30
-                            Layout.preferredHeight: 30
+                            Layout.preferredWidth: theme.space(22)
+                            Layout.preferredHeight: theme.space(22)
                             fillMode: Image.PreserveAspectFit
                             smooth: true
                             mipmap: true
                         }
-                        Label {
+                        Text {
+                            textFormat: Text.PlainText
                             text: "Parcel"
-                            color: "#f4f4f6"
-                            font.pixelSize: 17
-                            font.weight: Font.DemiBold
+                            color: theme.foreground
+                            font.family: theme.fontFamily
+                            font.pixelSize: theme.fontTitle
+                            font.bold: true
                         }
                     }
 
-                    // View switcher
+                    // Hairline vertical separator
                     Rectangle {
-                        Layout.leftMargin: 8
-                        implicitWidth: tabRow.implicitWidth + 6
-                        implicitHeight: 36
-                        color: "#0e0e10"
-                        border.color: "#26262f"
-                        border.width: 1
-                        radius: theme.radius
+                        Layout.leftMargin: theme.space(6)
+                        Layout.rightMargin: theme.space(4)
+                        Layout.preferredWidth: 1
+                        Layout.preferredHeight: theme.space(20)
+                        color: theme.track
+                    }
 
-                        RowLayout {
-                            id: tabRow
-                            anchors.centerIn: parent
-                            spacing: 4
+                    // Omarchy underline tabs
+                    RowLayout {
+                        Layout.fillHeight: true
+                        spacing: theme.space(2)
 
-                            Rectangle {
-                                implicitWidth: installedTabRow.implicitWidth + 22
-                                implicitHeight: 28
-                                radius: Math.max(0, theme.radius - 2)
-                                color: win.activeTab === 0 ? theme.accent : (installedTabMouse.containsMouse ? "#1d1d24" : "transparent")
+                        NavTab {
+                            label: qsTr("Installed")
+                            badgeCount: backend.installedCount
+                            badgeAccent: backend.updateCount > 0
+                            selected: win.activeTab === 0
+                            onActivated: win.activeTab = 0
+                        }
 
-                                RowLayout {
-                                    id: installedTabRow
-                                    anchors.centerIn: parent
-                                    spacing: 6
-                                    Label {
-                                        text: qsTr("Installed")
-                                        color: win.activeTab === 0 ? theme.accentForeground : "#c8c8d2"
-                                        font.pixelSize: 13
-                                        font.weight: win.activeTab === 0 ? Font.DemiBold : Font.Medium
-                                    }
-                                    Rectangle {
-                                        visible: backend.installedCount > 0
-                                        implicitWidth: Math.max(18, installedCountLbl.implicitWidth + 8)
-                                        implicitHeight: 17
-                                        radius: Math.min(4, theme.radius)
-                                        color: win.activeTab === 0 ? Qt.rgba(0, 0, 0, 0.22) : (backend.updateCount > 0 ? theme.accent : "#262630")
-                                        Label {
-                                            id: installedCountLbl
-                                            anchors.centerIn: parent
-                                            text: win.formatCount(backend.installedCount, translator.language)
-                                            color: win.activeTab === 0 ? theme.accentForeground : (backend.updateCount > 0 ? theme.accentForeground : "#b8b8c4")
-                                            font.pixelSize: 11
-                                            font.weight: Font.Bold
-                                        }
-                                    }
-                                }
-
-                                MouseArea {
-                                    id: installedTabMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: win.activeTab = 0
-                                }
+                        NavTab {
+                            label: qsTr("Discover")
+                            selected: win.activeTab === 1
+                            onActivated: {
+                                win.activeTab = 1
+                                searchField.forceInputFocus()
                             }
+                        }
 
-                            Rectangle {
-                                implicitWidth: discoverTabLabel.implicitWidth + 24
-                                implicitHeight: 28
-                                radius: Math.max(0, theme.radius - 2)
-                                color: win.activeTab === 1 ? theme.accent : (discoverTabMouse.containsMouse ? "#1d1d24" : "transparent")
-
-                                Label {
-                                    id: discoverTabLabel
-                                    anchors.centerIn: parent
-                                    text: qsTr("Discover")
-                                    color: win.activeTab === 1 ? theme.accentForeground : "#c8c8d2"
-                                    font.pixelSize: 13
-                                    font.weight: win.activeTab === 1 ? Font.DemiBold : Font.Medium
-                                }
-
-                                MouseArea {
-                                    id: discoverTabMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: {
-                                        win.activeTab = 1
-                                        searchField.forceActiveFocus()
-                                    }
-                                }
-                            }
-
-                            Rectangle {
-                                implicitWidth: downloadsTabRow.implicitWidth + 22
-                                implicitHeight: 28
-                                radius: Math.max(0, theme.radius - 2)
-                                color: win.activeTab === 2 ? theme.accent : (downloadsTabMouse.containsMouse ? "#1d1d24" : "transparent")
-
-                                RowLayout {
-                                    id: downloadsTabRow
-                                    anchors.centerIn: parent
-                                    spacing: 6
-                                    Label {
-                                        text: qsTr("Downloads")
-                                        color: win.activeTab === 2 ? theme.accentForeground : "#c8c8d2"
-                                        font.pixelSize: 13
-                                        font.weight: win.activeTab === 2 ? Font.DemiBold : Font.Medium
-                                    }
-                                    Rectangle {
-                                        visible: backend.downloadsCount > 0
-                                        implicitWidth: Math.max(18, downloadsCountLbl.implicitWidth + 8)
-                                        implicitHeight: 17
-                                        radius: Math.min(4, theme.radius)
-                                        color: win.activeTab === 2 ? Qt.rgba(0, 0, 0, 0.22) : "#262630"
-                                        Label {
-                                            id: downloadsCountLbl
-                                            anchors.centerIn: parent
-                                            text: win.formatCount(backend.downloadsCount, translator.language)
-                                            color: win.activeTab === 2 ? theme.accentForeground : "#b8b8c4"
-                                            font.pixelSize: 11
-                                            font.weight: Font.Bold
-                                        }
-                                    }
-                                }
-
-                                MouseArea {
-                                    id: downloadsTabMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: {
-                                        win.activeTab = 2
-                                        backend.refreshDownloads()
-                                    }
-                                }
+                        NavTab {
+                            label: qsTr("Downloads")
+                            badgeCount: backend.downloadsCount
+                            selected: win.activeTab === 2
+                            onActivated: {
+                                win.activeTab = 2
+                                backend.refreshDownloads()
                             }
                         }
                     }
@@ -448,80 +418,41 @@ ApplicationWindow {
                     Item { Layout.fillWidth: true }
 
                     // Update All CTA
-                    Rectangle {
+                    OmButton {
                         visible: backend.updateCount > 0
-                        implicitWidth: updateAllLabel.implicitWidth + 24
-                        implicitHeight: 34
-                        radius: theme.radius
-                        color: backend.busy ? "#2a2a32" : theme.accent
-                        opacity: updateAllMouse.containsMouse && !backend.busy ? 0.9 : 1.0
-
-                        Label {
-                            id: updateAllLabel
-                            anchors.centerIn: parent
-                            text: qsTr("Update All (%1)").arg(win.formatCount(backend.updateCount, translator.language))
-                            color: backend.busy ? "#8a8a98" : theme.accentForeground
-                            font.pixelSize: 13
-                            font.weight: Font.DemiBold
-                        }
-
-                        MouseArea {
-                            id: updateAllMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            enabled: !backend.busy
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: backend.updateAll()
-                        }
+                        text: qsTr("Update All (%1)").arg(win.formatCount(backend.updateCount, translator.language))
+                        primary: true
+                        compact: true
+                        enabled: !backend.busy
+                        onClicked: backend.updateAll()
                     }
 
-                    // Check Updates button
+                    // Check Updates button (with flat OmSpinner while checking)
                     Rectangle {
-                        implicitWidth: checkRow.implicitWidth + 22
-                        implicitHeight: 34
+                        implicitWidth: checkRow.implicitWidth + theme.space(20)
+                        implicitHeight: theme.space(28)
                         radius: theme.radius
-                        color: checkMouse.containsMouse && !backend.checkingUpdates ? "#25252e" : "#1c1c23"
-                        border.color: "#2c2c37"
-                        border.width: 1
+                        color: checkMouse.pressed ? theme.pressedFill
+                             : (checkMouse.containsMouse && !backend.checkingUpdates ? theme.hoverFill : theme.normalFill)
+                        border.width: Math.max(1, theme.normalBorderWidth)
+                        border.color: checkMouse.containsMouse && !backend.checkingUpdates ? theme.hoverBorder : theme.normalBorder
+                        Behavior on color { ColorAnimation { duration: theme.duration(120) } }
 
                         RowLayout {
                             id: checkRow
                             anchors.centerIn: parent
-                            spacing: 6
-                            Item {
+                            spacing: theme.space(6)
+                            OmSpinner {
                                 visible: backend.checkingUpdates
-                                implicitWidth: 14
-                                implicitHeight: 14
-                                Rectangle {
-                                    anchors.fill: parent
-                                    radius: 7
-                                    color: "transparent"
-                                    border.width: 2
-                                    border.color: "#383846"
-                                }
-                                Rectangle {
-                                    width: 6
-                                    height: 6
-                                    radius: 3
-                                    color: theme.accent
-                                    anchors.horizontalCenter: parent.horizontalCenter
-                                    anchors.top: parent.top
-                                    anchors.topMargin: -1
-                                    transformOrigin: Item.Center
-                                }
-                                RotationAnimator on rotation {
-                                    from: 0
-                                    to: 360
-                                    duration: 900
-                                    loops: Animation.Infinite
-                                    running: backend.checkingUpdates
-                                }
+                                running: backend.checkingUpdates
+                                size: theme.space(12)
                             }
-                            Label {
+                            Text {
+                                textFormat: Text.PlainText
                                 text: backend.checkingUpdates ? qsTr("Checking…") : qsTr("Check Updates")
-                                color: "#e4e4ec"
-                                font.pixelSize: 13
-                                font.weight: Font.Medium
+                                color: theme.foreground
+                                font.family: theme.fontFamily
+                                font.pixelSize: theme.fontBodySmall
                             }
                         }
 
@@ -536,88 +467,33 @@ ApplicationWindow {
                     }
 
                     // Options toggle
-                    Rectangle {
-                        implicitWidth: optionsBtnLabel.implicitWidth + 18
-                        implicitHeight: 34
-                        radius: theme.radius
-                        color: win.optionsVisible ? "#2a2a36" : (optionsBtnMouse.containsMouse ? "#25252e" : "#1c1c23")
-                        border.color: win.optionsVisible ? theme.accent : "#2c2c37"
-                        border.width: 1
-
-                        Label {
-                            id: optionsBtnLabel
-                            anchors.centerIn: parent
-                            text: qsTr("Options")
-                            color: win.optionsVisible ? theme.accent : "#b8b8c6"
-                            font.pixelSize: 13
-                            font.weight: Font.Medium
-                        }
-
-                        MouseArea {
-                            id: optionsBtnMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                win.helpVisible = false
-                                win.optionsVisible = !win.optionsVisible
-                            }
+                    OmButton {
+                        text: qsTr("Options")
+                        compact: true
+                        selected: win.optionsVisible
+                        onClicked: {
+                            win.helpVisible = false
+                            win.optionsVisible = !win.optionsVisible
                         }
                     }
 
                     // Activity Log toggle
-                    Rectangle {
-                        implicitWidth: logBtnLabel.implicitWidth + 18
-                        implicitHeight: 34
-                        radius: theme.radius
-                        color: win.logVisible ? "#2a2a36" : (logBtnMouse.containsMouse ? "#25252e" : "#1c1c23")
-                        border.color: win.logVisible ? theme.accent : "#2c2c37"
-                        border.width: 1
-
-                        Label {
-                            id: logBtnLabel
-                            anchors.centerIn: parent
-                            text: qsTr("Log")
-                            color: win.logVisible ? theme.accent : "#b8b8c6"
-                            font.pixelSize: 13
-                            font.weight: Font.Medium
-                        }
-
-                        MouseArea {
-                            id: logBtnMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: win.logVisible = !win.logVisible
-                        }
+                    OmButton {
+                        text: qsTr("Log")
+                        compact: true
+                        selected: win.logVisible
+                        onClicked: win.logVisible = !win.logVisible
                     }
 
-                    // Shortcuts help button
-                    Rectangle {
-                        implicitWidth: 34
-                        implicitHeight: 34
-                        radius: theme.radius
-                        color: win.helpVisible ? theme.accent : (helpBtnMouse.containsMouse ? "#25252e" : "#1c1c23")
-                        border.color: win.helpVisible ? theme.accent : "#2c2c37"
-                        border.width: 1
-
-                        Label {
-                            anchors.centerIn: parent
-                            text: "?"
-                            color: win.helpVisible ? theme.accentForeground : "#c8c8d4"
-                            font.pixelSize: 14
-                            font.weight: Font.Bold
-                        }
-
-                        MouseArea {
-                            id: helpBtnMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                win.optionsVisible = false
-                                win.helpVisible = !win.helpVisible
-                            }
+                    // Shortcuts help toggle
+                    OmButton {
+                        text: "?"
+                        compact: true
+                        horizontalPadding: theme.space(8)
+                        selected: win.helpVisible
+                        onClicked: {
+                            win.optionsVisible = false
+                            win.helpVisible = !win.helpVisible
                         }
                     }
                 }
@@ -627,74 +503,57 @@ ApplicationWindow {
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
                     height: 1
-                    color: "#23232c"
+                    color: theme.track
                 }
             }
 
-            // In-App Toast Notification Banner (updates / install completions)
+            // In-App Toast Notification Banner (Omarchy flat Banner style)
             Rectangle {
                 visible: backend.toastMessage.length > 0
                 Layout.fillWidth: true
-                Layout.preferredHeight: toastRow.implicitHeight + 16
-                color: "#18273c"
+                Layout.preferredHeight: toastRow.implicitHeight + theme.space(14)
+                color: theme.withAlpha(theme.accentColor, 0.08)
+
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    width: theme.space(3)
+                    color: theme.accentColor
+                }
 
                 RowLayout {
                     id: toastRow
                     anchors.fill: parent
-                    anchors.leftMargin: 20
-                    anchors.rightMargin: 20
-                    spacing: 10
+                    anchors.leftMargin: theme.space(18)
+                    anchors.rightMargin: theme.space(18)
+                    spacing: theme.space(10)
 
-                    Label {
+                    Text {
                         Layout.fillWidth: true
+                        textFormat: Text.PlainText
                         text: backend.toastMessage
-                        color: "#e6f0ff"
-                        font.pixelSize: 13
-                        font.weight: Font.Medium
+                        color: theme.foreground
+                        font.family: theme.fontFamily
+                        font.pixelSize: theme.fontBody
                         wrapMode: Text.Wrap
                     }
 
-                    Rectangle {
+                    OmButton {
                         visible: backend.toastShowUpdatesAction
-                        implicitWidth: toastViewLbl.implicitWidth + 18
-                        implicitHeight: 26
-                        radius: theme.radius
-                        color: theme.accent
-                        Label {
-                            id: toastViewLbl
-                            anchors.centerIn: parent
-                            text: qsTr("View Updates")
-                            color: theme.accentForeground
-                            font.pixelSize: 12
-                            font.weight: Font.DemiBold
-                        }
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                win.activeTab = 0
-                                backend.dismissToast()
-                            }
+                        text: qsTr("View Updates")
+                        primary: true
+                        compact: true
+                        onClicked: {
+                            win.activeTab = 0
+                            backend.dismissToast()
                         }
                     }
 
-                    Rectangle {
-                        implicitWidth: toastDismissLbl.implicitWidth + 16
-                        implicitHeight: 26
-                        radius: theme.radius
-                        color: "#243752"
-                        Label {
-                            id: toastDismissLbl
-                            anchors.centerIn: parent
-                            text: qsTr("Dismiss")
-                            color: "#cfe0fa"
-                            font.pixelSize: 12
-                        }
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: backend.dismissToast()
-                        }
+                    OmButton {
+                        text: qsTr("Dismiss")
+                        compact: true
+                        onClicked: backend.dismissToast()
                     }
                 }
 
@@ -703,50 +562,47 @@ ApplicationWindow {
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
                     height: 1
-                    color: "#2c4a73"
+                    color: theme.withAlpha(theme.accentColor, 0.45)
                 }
             }
 
-            // Error banner
+            // Error banner (Omarchy flat urgent Banner)
             Rectangle {
                 visible: backend.errorMessage.length > 0
                 Layout.fillWidth: true
-                Layout.preferredHeight: errorRow.implicitHeight + 18
-                color: "#2c1418"
+                Layout.preferredHeight: errorRow.implicitHeight + theme.space(14)
+                color: theme.withAlpha(theme.urgent, 0.10)
+
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    width: theme.space(3)
+                    color: theme.urgent
+                }
 
                 RowLayout {
                     id: errorRow
                     anchors.fill: parent
-                    anchors.leftMargin: 20
-                    anchors.rightMargin: 20
-                    spacing: 12
+                    anchors.leftMargin: theme.space(18)
+                    anchors.rightMargin: theme.space(18)
+                    spacing: theme.space(10)
 
-                    Label {
+                    Text {
                         Layout.fillWidth: true
+                        textFormat: Text.PlainText
                         text: backend.errorMessage
-                        color: "#ff9aa7"
-                        font.pixelSize: 13
+                        color: theme.urgent
+                        font.family: theme.fontFamily
+                        font.pixelSize: theme.fontBody
                         wrapMode: Text.Wrap
                     }
 
-                    Rectangle {
-                        implicitWidth: dismissErrLbl.implicitWidth + 16
-                        implicitHeight: 26
-                        radius: theme.radius
-                        color: "#3f1d23"
-                        Label {
-                            id: dismissErrLbl
-                            anchors.centerIn: parent
-                            text: qsTr("Dismiss")
-                            color: "#ffd0d6"
-                            font.pixelSize: 12
-                            font.weight: Font.Medium
-                        }
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: backend.clearError()
-                        }
+                    OmButton {
+                        text: qsTr("Dismiss")
+                        urgent: true
+                        compact: true
+                        onClicked: backend.clearError()
                     }
                 }
 
@@ -755,7 +611,7 @@ ApplicationWindow {
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
                     height: 1
-                    color: "#52242c"
+                    color: theme.withAlpha(theme.urgent, 0.45)
                 }
             }
 
@@ -763,129 +619,85 @@ ApplicationWindow {
             Rectangle {
                 visible: backend.busy || backend.statusMessage.length > 0
                 Layout.fillWidth: true
-                Layout.preferredHeight: backend.busy ? 62 : 40
-                color: "#121216"
+                Layout.preferredHeight: backend.busy ? theme.space(56) : theme.space(36)
+                color: theme.darkBackground
 
                 ColumnLayout {
                     anchors.fill: parent
-                    anchors.leftMargin: 20
-                    anchors.rightMargin: 20
-                    anchors.topMargin: backend.busy ? 10 : 0
-                    anchors.bottomMargin: backend.busy ? 10 : 0
-                    spacing: 8
+                    anchors.leftMargin: theme.space(18)
+                    anchors.rightMargin: theme.space(18)
+                    anchors.topMargin: backend.busy ? theme.space(8) : 0
+                    anchors.bottomMargin: backend.busy ? theme.space(8) : 0
+                    spacing: theme.space(6)
 
                     RowLayout {
                         Layout.fillWidth: true
                         Layout.fillHeight: !backend.busy
-                        spacing: 10
+                        spacing: theme.space(8)
 
-                        Item {
+                        OmSpinner {
                             visible: backend.busy
-                            implicitWidth: 14
-                            implicitHeight: 14
-                            Rectangle {
-                                anchors.fill: parent
-                                radius: 7
-                                color: "transparent"
-                                border.width: 2
-                                border.color: "#2e2e3a"
-                            }
-                            Rectangle {
-                                width: 5
-                                height: 5
-                                radius: 2.5
-                                color: theme.accent
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                anchors.top: parent.top
-                                anchors.topMargin: -1
-                            }
-                            RotationAnimator on rotation {
-                                from: 0
-                                to: 360
-                                duration: 900
-                                loops: Animation.Infinite
-                                running: backend.busy
-                            }
+                            running: backend.busy
+                            size: theme.space(13)
                         }
 
-                        Label {
+                        Text {
                             Layout.fillWidth: !(backend.busy && backend.busyDetail.length > 0)
+                            textFormat: Text.PlainText
                             text: backend.busy ? backend.busyAction : backend.statusMessage
-                            color: backend.busy ? "#f0f0f5" : "#a8b0c4"
-                            font.pixelSize: 13
-                            font.weight: backend.busy ? Font.Medium : Font.Normal
+                            color: backend.busy ? theme.foreground : theme.textDim
+                            font.family: theme.fontFamily
+                            font.pixelSize: theme.fontBody
+                            font.bold: backend.busy
                             elide: Text.ElideRight
                         }
 
-                        Label {
+                        Text {
                             visible: backend.busy && backend.busyDetail.length > 0
                             Layout.fillWidth: true
+                            textFormat: Text.PlainText
                             text: "· " + backend.busyDetail
-                            color: "#8a92a6"
-                            font.pixelSize: 12
+                            color: theme.textDim
+                            font.family: theme.fontFamily
+                            font.pixelSize: theme.fontBodySmall
                             elide: Text.ElideRight
                         }
 
-                        Label {
+                        Text {
                             visible: backend.busy && backend.busyProgress >= 0
+                            textFormat: Text.PlainText
                             text: Math.round(Math.max(0, Math.min(1, backend.busyProgress)) * 100) + "%"
-                            color: "#b8c0d4"
-                            font.pixelSize: 12
-                            font.weight: Font.Medium
+                            color: theme.accentColor
+                            font.family: theme.fontFamily
+                            font.pixelSize: theme.fontBodySmall
+                            font.bold: true
                         }
 
-                        Rectangle {
+                        OmButton {
                             visible: backend.busy
-                            implicitWidth: cancelOpLbl.implicitWidth + 18
-                            implicitHeight: 24
-                            radius: theme.radius
-                            color: cancelOpMouse.containsMouse ? "#30303c" : "#25252e"
-                            border.color: "#353542"
-                            border.width: 1
-                            Label {
-                                id: cancelOpLbl
-                                anchors.centerIn: parent
-                                text: qsTr("Cancel")
-                                color: "#e2e2ec"
-                                font.pixelSize: 12
-                            }
-                            MouseArea {
-                                id: cancelOpMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: backend.cancelOperation()
-                            }
+                            text: qsTr("Cancel")
+                            compact: true
+                            onClicked: backend.cancelOperation()
                         }
 
-                        Rectangle {
+                        OmButton {
                             visible: !backend.busy && backend.statusMessage.length > 0
-                            implicitWidth: closeStatusLbl.implicitWidth + 14
-                            implicitHeight: 24
-                            radius: theme.radius
-                            color: "transparent"
-                            Label {
-                                id: closeStatusLbl
-                                anchors.centerIn: parent
-                                text: "×"
-                                color: "#888898"
-                                font.pixelSize: 16
-                            }
-                            MouseArea {
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: backend.clearStatus()
-                            }
+                            text: "×"
+                            bordered: false
+                            compact: true
+                            horizontalPadding: theme.space(6)
+                            onClicked: backend.clearStatus()
                         }
                     }
 
+                    // Flat Omarchy ProgressBar (meterThickness = 6)
                     Rectangle {
                         id: progressTrack
                         visible: backend.busy
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 6
-                        radius: Math.min(theme.radius, 3)
-                        color: "#22222c"
+                        Layout.preferredHeight: theme.space(5)
+                        radius: theme.smallRadius
+                        color: theme.track
                         clip: true
 
                         Rectangle {
@@ -895,8 +707,8 @@ ApplicationWindow {
                             anchors.left: parent.left
                             width: Math.max(0, Math.min(1, backend.busyProgress)) * parent.width
                             radius: parent.radius
-                            color: theme.accent
-                            Behavior on width { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                            color: theme.accentColor
+                            Behavior on width { NumberAnimation { duration: theme.duration(180); easing.type: Easing.OutCubic } }
                         }
 
                         Rectangle {
@@ -904,16 +716,17 @@ ApplicationWindow {
                             visible: backend.busy && backend.busyProgress < 0
                             anchors.top: parent.top
                             anchors.bottom: parent.bottom
-                            width: Math.max(48, parent.width * 0.28)
+                            x: theme.reduceMotion ? (progressTrack.width - width) / 2 : 0
+                            width: Math.max(48, parent.width * 0.25)
                             radius: parent.radius
-                            color: theme.accent
+                            color: theme.accentColor
                             NumberAnimation on x {
                                 from: -indeterminateBar.width
                                 to: progressTrack.width
                                 duration: 1300
                                 loops: Animation.Infinite
                                 easing.type: Easing.InOutQuad
-                                running: backend.busy && backend.busyProgress < 0 && progressTrack.width > 0
+                                running: backend.busy && backend.busyProgress < 0 && progressTrack.width > 0 && !theme.reduceMotion
                             }
                         }
                     }
@@ -924,7 +737,7 @@ ApplicationWindow {
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
                     height: 1
-                    color: "#1f1f27"
+                    color: theme.track
                 }
             }
 
@@ -943,97 +756,66 @@ ApplicationWindow {
                         // Subheader toolbar
                         Rectangle {
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 48
-                            color: "#111115"
+                            Layout.preferredHeight: theme.space(42)
+                            color: "transparent"
 
                             RowLayout {
                                 anchors.fill: parent
-                                anchors.leftMargin: 20
-                                anchors.rightMargin: 20
-                                spacing: 12
+                                anchors.leftMargin: theme.space(18)
+                                anchors.rightMargin: theme.space(18)
+                                spacing: theme.space(10)
 
-                                Label {
+                                Text {
+                                    textFormat: Text.PlainText
                                     text: qsTr("%n apps", "", backend.installedCount)
-                                    color: "#dcdce4"
-                                    font.pixelSize: 13
-                                    font.weight: Font.DemiBold
+                                    color: theme.foreground
+                                    font.family: theme.fontFamily
+                                    font.pixelSize: theme.fontBody
+                                    font.bold: true
                                 }
 
-                                Label {
+                                Text {
+                                    textFormat: Text.PlainText
                                     text: "·"
-                                    color: "#565666"
-                                    font.pixelSize: 13
+                                    color: theme.textFaint
+                                    font.family: theme.fontFamily
+                                    font.pixelSize: theme.fontBody
                                 }
 
-                                Label {
+                                Text {
+                                    textFormat: Text.PlainText
                                     text: backend.updateCount > 0
                                           ? qsTr("%n updates available", "", backend.updateCount)
                                           : qsTr("All apps are up to date")
-                                    color: backend.updateCount > 0 ? theme.accent : "#8c8c9c"
-                                    font.pixelSize: 13
-                                    font.weight: backend.updateCount > 0 ? Font.DemiBold : Font.Normal
+                                    color: backend.updateCount > 0 ? theme.accentColor : theme.textDim
+                                    font.family: theme.fontFamily
+                                    font.pixelSize: theme.fontBody
+                                    font.bold: backend.updateCount > 0
                                 }
 
                                 Item { Layout.fillWidth: true }
 
-                                Label {
+                                Text {
                                     visible: backend.lastCheckedAt.length > 0
+                                    textFormat: Text.PlainText
                                     text: qsTr("Checked %1").arg(win.formatCheckedTime(backend.lastCheckedAt, translator.language))
-                                    color: "#727282"
-                                    font.pixelSize: 12
+                                    color: theme.textFaint
+                                    font.family: theme.fontFamily
+                                    font.pixelSize: theme.fontBodySmall
                                 }
 
-                                Rectangle {
+                                OmButton {
                                     visible: backend.duplicateMenuCount > 0
-                                    implicitWidth: cleanDupLbl.implicitWidth + 18
-                                    implicitHeight: 30
-                                    radius: theme.radius
-                                    color: cleanDupMouse.containsMouse ? "#45232a" : "#2e1b20"
-                                    border.color: "#7a3542"
-                                    border.width: 1
-
-                                    Label {
-                                        id: cleanDupLbl
-                                        anchors.centerIn: parent
-                                        text: qsTr("Clean Duplicates (%1)").arg(backend.duplicateMenuCount)
-                                        color: "#ffbcc6"
-                                        font.pixelSize: 12
-                                        font.weight: Font.DemiBold
-                                    }
-
-                                    MouseArea {
-                                        id: cleanDupMouse
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: duplicateMenuDialog.open()
-                                    }
+                                    text: qsTr("Clean Duplicates (%1)").arg(backend.duplicateMenuCount)
+                                    urgent: true
+                                    compact: true
+                                    onClicked: duplicateMenuDialog.open()
                                 }
 
-                                Rectangle {
-                                    implicitWidth: discoverInstLbl.implicitWidth + 18
-                                    implicitHeight: 30
-                                    radius: theme.radius
-                                    color: discoverInstMouse.containsMouse ? "#25252e" : "#1c1c23"
-                                    border.color: "#2c2c37"
-                                    border.width: 1
-
-                                    Label {
-                                        id: discoverInstLbl
-                                        anchors.centerIn: parent
-                                        text: qsTr("Discover Installed")
-                                        color: "#d4d4e2"
-                                        font.pixelSize: 12
-                                        font.weight: Font.Medium
-                                    }
-
-                                    MouseArea {
-                                        id: discoverInstMouse
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: backend.discoverInstalledApps()
-                                    }
+                                OmButton {
+                                    text: qsTr("Discover Installed")
+                                    compact: true
+                                    onClicked: backend.discoverInstalledApps()
                                 }
                             }
 
@@ -1042,7 +824,7 @@ ApplicationWindow {
                                 anchors.right: parent.right
                                 anchors.bottom: parent.bottom
                                 height: 1
-                                color: "#1f1f27"
+                                color: theme.track
                             }
                         }
 
@@ -1055,94 +837,58 @@ ApplicationWindow {
                             ColumnLayout {
                                 anchors.centerIn: parent
                                 width: Math.min(parent.width - 64, 480)
-                                spacing: 14
+                                spacing: theme.space(12)
 
                                 Image {
                                     Layout.alignment: Qt.AlignHCenter
                                     source: "qrc:/parcel.png"
-                                    Layout.preferredWidth: 68
-                                    Layout.preferredHeight: 68
+                                    Layout.preferredWidth: theme.space(56)
+                                    Layout.preferredHeight: theme.space(56)
                                     fillMode: Image.PreserveAspectFit
                                     smooth: true
                                     mipmap: true
                                 }
 
-                                Label {
+                                Text {
                                     Layout.fillWidth: true
                                     horizontalAlignment: Text.AlignHCenter
+                                    textFormat: Text.PlainText
                                     text: qsTr("No apps tracked in Parcel yet")
-                                    color: "#f0f0f5"
-                                    font.pixelSize: 18
-                                    font.weight: Font.DemiBold
+                                    color: theme.foreground
+                                    font.family: theme.fontFamily
+                                    font.pixelSize: theme.fontHeading
+                                    font.bold: true
                                     wrapMode: Text.Wrap
                                 }
 
-                                Label {
+                                Text {
                                     Layout.fillWidth: true
                                     horizontalAlignment: Text.AlignHCenter
+                                    textFormat: Text.PlainText
                                     text: qsTr("Search Arch & Omarchy repos, AUR, Flathub, GitHub Releases, and the web — or install AppImages, .deb, and archives from Downloads.")
-                                    color: "#9494a6"
-                                    font.pixelSize: 13
+                                    color: theme.textDim
+                                    font.family: theme.fontFamily
+                                    font.pixelSize: theme.fontBody
                                     wrapMode: Text.Wrap
                                 }
 
                                 RowLayout {
                                     Layout.alignment: Qt.AlignHCenter
-                                    Layout.topMargin: 6
-                                    spacing: 10
+                                    Layout.topMargin: theme.space(6)
+                                    spacing: theme.space(10)
 
-                                    Rectangle {
-                                        implicitWidth: startSearchLbl.implicitWidth + 28
-                                        implicitHeight: 38
-                                        radius: theme.radius
-                                        color: theme.accent
-                                        opacity: startSearchMouse.containsMouse ? 0.9 : 1.0
-
-                                        Label {
-                                            id: startSearchLbl
-                                            anchors.centerIn: parent
-                                            text: qsTr("Search for Apps")
-                                            color: theme.accentForeground
-                                            font.pixelSize: 14
-                                            font.weight: Font.DemiBold
-                                        }
-
-                                        MouseArea {
-                                            id: startSearchMouse
-                                            anchors.fill: parent
-                                            hoverEnabled: true
-                                            cursorShape: Qt.PointingHandCursor
-                                            onClicked: {
-                                                win.activeTab = 1
-                                                searchField.forceActiveFocus()
-                                            }
+                                    OmButton {
+                                        text: qsTr("Search for Apps")
+                                        primary: true
+                                        onClicked: {
+                                            win.activeTab = 1
+                                            searchField.forceInputFocus()
                                         }
                                     }
 
-                                    Rectangle {
-                                        implicitWidth: emptyDiscLbl.implicitWidth + 22
-                                        implicitHeight: 38
-                                        radius: theme.radius
-                                        color: emptyDiscMouse.containsMouse ? "#25252e" : "#1c1c23"
-                                        border.color: "#2c2c37"
-                                        border.width: 1
-
-                                        Label {
-                                            id: emptyDiscLbl
-                                            anchors.centerIn: parent
-                                            text: qsTr("Discover Installed")
-                                            color: "#e4e4ec"
-                                            font.pixelSize: 13
-                                            font.weight: Font.Medium
-                                        }
-
-                                        MouseArea {
-                                            id: emptyDiscMouse
-                                            anchors.fill: parent
-                                            hoverEnabled: true
-                                            cursorShape: Qt.PointingHandCursor
-                                            onClicked: backend.discoverInstalledApps()
-                                        }
+                                    OmButton {
+                                        text: qsTr("Discover Installed")
+                                        onClicked: backend.discoverInstalledApps()
                                     }
                                 }
                             }
@@ -1160,15 +906,16 @@ ApplicationWindow {
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
                                 clip: true
-                                spacing: 8
-                                topMargin: 12
-                                bottomMargin: 20
+                                spacing: theme.space(6)
+                                topMargin: theme.space(12)
+                                bottomMargin: theme.space(18)
                                 model: backend.installedApps
-                                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                                ScrollBar.vertical: OmScrollBar { policy: ScrollBar.AsNeeded }
 
                                 delegate: Item {
                                     required property var modelData
                                     required property int index
+                                    readonly property bool isSelected: index === win.selectedInstalledIndex
                                     width: installedList.width
                                     height: appCard.implicitHeight
 
@@ -1176,16 +923,37 @@ ApplicationWindow {
                                         id: appCard
                                         anchors.left: parent.left
                                         anchors.right: parent.right
-                                        anchors.leftMargin: 16
-                                        anchors.rightMargin: 16
-                                        implicitHeight: cardCol.implicitHeight + 22
+                                        anchors.leftMargin: theme.space(16)
+                                        anchors.rightMargin: theme.space(16)
+                                        implicitHeight: cardCol.implicitHeight + theme.space(20)
                                         radius: theme.radius
-                                        color: index === win.selectedInstalledIndex ? "#1c1c25" : "#15151a"
-                                        border.color: index === win.selectedInstalledIndex ? theme.accent : (modelData.updateAvailable ? "#4a4224" : "#24242e")
-                                        border.width: 1
+                                        color: isSelected ? theme.menuSelectedBackground
+                                             : cardMouse.containsMouse ? theme.hoverFill
+                                             : theme.normalFill
+                                        border.color: isSelected ? theme.accentColor
+                                                    : cardMouse.containsMouse ? theme.hoverBorder
+                                                    : (modelData.updateAvailable ? theme.withAlpha(theme.accentColor, 0.50) : theme.track)
+                                        border.width: Math.max(1, theme.normalBorderWidth)
+
+                                        Behavior on color { ColorAnimation { duration: theme.duration(80) } }
+                                        Behavior on border.color { ColorAnimation { duration: theme.duration(80) } }
+
+                                        Rectangle {
+                                            visible: isSelected
+                                            anchors.left: parent.left
+                                            anchors.top: parent.top
+                                            anchors.bottom: parent.bottom
+                                            anchors.topMargin: theme.radius > 0 ? Math.min(theme.radius, 5) : 0
+                                            anchors.bottomMargin: theme.radius > 0 ? Math.min(theme.radius, 5) : 0
+                                            width: theme.space(3)
+                                            radius: theme.radius > 0 ? 1 : 0
+                                            color: theme.accentColor
+                                        }
 
                                         MouseArea {
+                                            id: cardMouse
                                             anchors.fill: parent
+                                            hoverEnabled: true
                                             cursorShape: Qt.PointingHandCursor
                                             onClicked: win.selectedInstalledIndex = index
                                         }
@@ -1193,105 +961,65 @@ ApplicationWindow {
                                         ColumnLayout {
                                             id: cardCol
                                             anchors.fill: parent
-                                            anchors.margins: 12
-                                            spacing: 5
+                                            anchors.leftMargin: theme.space(14)
+                                            anchors.rightMargin: theme.space(12)
+                                            anchors.topMargin: theme.space(10)
+                                            anchors.bottomMargin: theme.space(10)
+                                            spacing: theme.space(5)
 
                                             Flow {
                                                 Layout.fillWidth: true
-                                                spacing: 6
+                                                spacing: theme.space(6)
 
-                                                Label {
+                                                Text {
+                                                    textFormat: Text.PlainText
                                                     text: modelData.displayName || modelData.name
-                                                    color: "#f4f4f8"
-                                                    font.pixelSize: 14
-                                                    font.weight: Font.DemiBold
+                                                    color: isSelected ? theme.selectedText : theme.foreground
+                                                    font.family: theme.fontFamily
+                                                    font.pixelSize: theme.fontSubtitle
+                                                    font.bold: true
                                                 }
 
-                                                Rectangle {
-                                                    implicitWidth: srcBadgeLbl.implicitWidth + 10
-                                                    implicitHeight: 19
-                                                    radius: Math.min(4, theme.radius)
-                                                    color: "#22222c"
-                                                    Label {
-                                                        id: srcBadgeLbl
-                                                        anchors.centerIn: parent
-                                                        text: win.sourceBadgeLabel(modelData.source, modelData.repository, modelData.kind)
-                                                        color: "#a8adc0"
-                                                        font.pixelSize: 10
-                                                        font.weight: Font.Bold
-                                                    }
+                                                OmBadge {
+                                                    text: win.sourceBadgeLabel(modelData.source, modelData.repository, modelData.kind)
+                                                    tone: modelData.repository === "omarchy" ? "accent" : ""
                                                 }
 
-                                                Rectangle {
+                                                OmBadge {
                                                     visible: (modelData.installedVersion || "").length > 0
-                                                    implicitWidth: verLbl.implicitWidth + 10
-                                                    implicitHeight: 19
-                                                    radius: Math.min(4, theme.radius)
-                                                    color: "#1e1e26"
-                                                    Label {
-                                                        id: verLbl
-                                                        anchors.centerIn: parent
-                                                        text: modelData.installedVersion || ""
-                                                        color: "#9898aa"
-                                                        font.pixelSize: 11
-                                                        font.family: "monospace"
-                                                    }
+                                                    text: modelData.installedVersion || ""
+                                                    tone: "muted"
                                                 }
 
-                                                Rectangle {
+                                                OmBadge {
                                                     visible: Boolean(modelData.updateAvailable)
-                                                    implicitWidth: updVerLbl.implicitWidth + 12
-                                                    implicitHeight: 19
-                                                    radius: Math.min(4, theme.radius)
-                                                    color: theme.accent
-                                                    Label {
-                                                        id: updVerLbl
-                                                        anchors.centerIn: parent
-                                                        text: qsTr("Update: %1").arg(modelData.latestVersion || "")
-                                                        color: theme.accentForeground
-                                                        font.pixelSize: 10
-                                                        font.weight: Font.Bold
-                                                    }
+                                                    text: qsTr("Update: %1").arg(modelData.latestVersion || "")
+                                                    tone: "accent"
+                                                    filled: true
                                                 }
 
-                                                Rectangle {
-                                                    implicitWidth: menuStatLbl.implicitWidth + 10
-                                                    implicitHeight: 19
-                                                    radius: Math.min(4, theme.radius)
-                                                    color: modelData.inMenu ? "#19291d" : "#292018"
-                                                    Label {
-                                                        id: menuStatLbl
-                                                        anchors.centerIn: parent
-                                                        text: modelData.inMenu
-                                                              ? (modelData.menuCategory || qsTr("In Launcher"))
-                                                              : qsTr("Not in Launcher")
-                                                        color: modelData.inMenu ? "#84d493" : "#d8a868"
-                                                        font.pixelSize: 10
-                                                    }
+                                                OmBadge {
+                                                    text: modelData.inMenu
+                                                          ? (modelData.menuCategory || qsTr("In Launcher"))
+                                                          : qsTr("Not in Launcher")
+                                                    tone: modelData.inMenu ? "success" : "warning"
                                                 }
 
-                                                Rectangle {
+                                                OmBadge {
                                                     visible: Boolean(modelData.missingFromSystem)
-                                                    implicitWidth: missingLbl.implicitWidth + 10
-                                                    implicitHeight: 19
-                                                    radius: Math.min(4, theme.radius)
-                                                    color: "#3b2316"
-                                                    Label {
-                                                        id: missingLbl
-                                                        anchors.centerIn: parent
-                                                        text: qsTr("Removed externally")
-                                                        color: "#f2b880"
-                                                        font.pixelSize: 10
-                                                    }
+                                                    text: qsTr("Removed externally")
+                                                    tone: "urgent"
                                                 }
                                             }
 
-                                            Label {
+                                            Text {
                                                 Layout.fillWidth: true
                                                 visible: (modelData.description || modelData.updateNote || "").length > 0
+                                                textFormat: Text.PlainText
                                                 text: modelData.description || modelData.updateNote || ""
-                                                color: "#9494a8"
-                                                font.pixelSize: 12
+                                                color: theme.textDim
+                                                font.family: theme.fontFamily
+                                                font.pixelSize: theme.fontBodySmall
                                                 elide: Text.ElideRight
                                                 maximumLineCount: 1
                                             }
@@ -1302,7 +1030,7 @@ ApplicationWindow {
 
                             InstalledDetailPane {
                                 id: installedInspector
-                                Layout.preferredWidth: 360
+                                Layout.preferredWidth: theme.space(370)
                                 Layout.fillHeight: true
                                 app: win.selectedInstalledApp
                                 onSetOnlineSourceRequested: function(a) { onlineSourceDialog.openForApp(a) }
@@ -1325,134 +1053,50 @@ ApplicationWindow {
                         // Search bar + source filters
                         Rectangle {
                             Layout.fillWidth: true
-                            Layout.preferredHeight: searchHeaderCol.implicitHeight + 22
-                            color: "#111115"
+                            Layout.preferredHeight: searchHeaderCol.implicitHeight + theme.space(20)
+                            color: "transparent"
 
                             ColumnLayout {
                                 id: searchHeaderCol
                                 anchors.fill: parent
-                                anchors.leftMargin: 20
-                                anchors.rightMargin: 20
-                                anchors.topMargin: 12
-                                anchors.bottomMargin: 10
-                                spacing: 10
+                                anchors.leftMargin: theme.space(18)
+                                anchors.rightMargin: theme.space(18)
+                                anchors.topMargin: theme.space(10)
+                                anchors.bottomMargin: theme.space(10)
+                                spacing: theme.space(8)
 
                                 RowLayout {
                                     Layout.fillWidth: true
-                                    spacing: 10
+                                    spacing: theme.space(8)
 
-                                    Rectangle {
+                                    OmTextField {
+                                        id: searchField
                                         Layout.fillWidth: true
-                                        Layout.preferredHeight: 38
-                                        radius: theme.radius
-                                        color: "#0e0e10"
-                                        border.color: searchField.activeFocus ? theme.accent : "#2c2c37"
-                                        border.width: 1
-
-                                        MouseArea {
-                                            anchors.fill: parent
-                                            cursorShape: Qt.IBeamCursor
-                                            onClicked: searchField.forceActiveFocus()
+                                        Layout.preferredHeight: theme.space(34)
+                                        placeholderText: qsTr("Search Repos, AUR, Flathub, GitHub, Web & Downloads (e.g. obsidian, owner/repo)…")
+                                        clearable: true
+                                        onAccepted: {
+                                            win.selectedSearchIndex = 0
+                                            backend.search(text)
                                         }
-
-                                        RowLayout {
-                                            anchors.fill: parent
-                                            anchors.leftMargin: 14
-                                            anchors.rightMargin: 10
-                                            spacing: 8
-
-                                            Item {
-                                                Layout.fillWidth: true
-                                                Layout.fillHeight: true
-                                                clip: true
-
-                                                Text {
-                                                    anchors.fill: parent
-                                                    verticalAlignment: Text.AlignVCenter
-                                                    visible: searchField.text.length === 0
-                                                    text: qsTr("Search Repos, AUR, Flathub, GitHub, Web & Downloads (e.g. obsidian, owner/repo)…")
-                                                    color: "#6e6e80"
-                                                    font.pixelSize: 13
-                                                    elide: Text.ElideRight
-                                                }
-
-                                                TextInput {
-                                                    id: searchField
-                                                    anchors.fill: parent
-                                                    verticalAlignment: TextInput.AlignVCenter
-                                                    color: "#f4f4f8"
-                                                    selectionColor: theme.accent
-                                                    selectedTextColor: theme.accentForeground
-                                                    font.pixelSize: 13
-                                                    selectByMouse: true
-                                                    onAccepted: {
-                                                        win.selectedSearchIndex = 0
-                                                        backend.search(text)
-                                                    }
-                                                }
-                                            }
-
-                                            Rectangle {
-                                                visible: searchField.text.length > 0
-                                                implicitWidth: 22
-                                                implicitHeight: 22
-                                                radius: Math.min(4, theme.radius)
-                                                color: clearSearchMouse.containsMouse ? "#252530" : "transparent"
-
-                                                Label {
-                                                    anchors.centerIn: parent
-                                                    text: "×"
-                                                    color: "#88889c"
-                                                    font.pixelSize: 15
-                                                }
-
-                                                MouseArea {
-                                                    id: clearSearchMouse
-                                                    anchors.fill: parent
-                                                    hoverEnabled: true
-                                                    cursorShape: Qt.PointingHandCursor
-                                                    onClicked: {
-                                                        searchField.text = ""
-                                                        backend.search("")
-                                                        searchField.forceActiveFocus()
-                                                    }
-                                                }
-                                            }
-                                        }
+                                        onCleared: backend.search("")
                                     }
 
-                                    Rectangle {
-                                        implicitWidth: searchBtnLbl.implicitWidth + 28
-                                        implicitHeight: 38
-                                        radius: theme.radius
-                                        color: theme.accent
-                                        opacity: searchBtnMouse.containsMouse ? 0.9 : 1.0
-
-                                        Label {
-                                            id: searchBtnLbl
-                                            anchors.centerIn: parent
-                                            text: qsTr("Search")
-                                            color: theme.accentForeground
-                                            font.pixelSize: 13
-                                            font.weight: Font.DemiBold
-                                        }
-
-                                        MouseArea {
-                                            id: searchBtnMouse
-                                            anchors.fill: parent
-                                            hoverEnabled: true
-                                            cursorShape: Qt.PointingHandCursor
-                                            onClicked: {
-                                                win.selectedSearchIndex = 0
-                                                backend.search(searchField.text)
-                                            }
+                                    OmButton {
+                                        text: qsTr("Search")
+                                        primary: true
+                                        Layout.preferredHeight: theme.space(34)
+                                        onClicked: {
+                                            win.selectedSearchIndex = 0
+                                            backend.search(searchField.text)
                                         }
                                     }
                                 }
 
+                                // Source filter chips (Omarchy ButtonGroup style)
                                 RowLayout {
                                     Layout.fillWidth: true
-                                    spacing: 6
+                                    spacing: theme.space(6)
 
                                     Repeater {
                                         model: [
@@ -1465,42 +1109,25 @@ ApplicationWindow {
                                             { key: "web", label: qsTr("Web") }
                                         ]
 
-                                        delegate: Rectangle {
+                                        delegate: OmButton {
                                             required property var modelData
-                                            property bool selected: backend.sourceFilter === modelData.key
-                                            implicitWidth: filterLbl.implicitWidth + 18
-                                            implicitHeight: 26
-                                            radius: theme.radius
-                                            color: selected ? theme.accent : (filterMouse.containsMouse ? "#23232c" : "#18181f")
-                                            border.color: selected ? theme.accent : "#2a2a35"
-                                            border.width: 1
-
-                                            Label {
-                                                id: filterLbl
-                                                anchors.centerIn: parent
-                                                text: modelData.label
-                                                color: selected ? theme.accentForeground : "#c4c4d2"
-                                                font.pixelSize: 12
-                                                font.weight: selected ? Font.DemiBold : Font.Medium
-                                            }
-
-                                            MouseArea {
-                                                id: filterMouse
-                                                anchors.fill: parent
-                                                hoverEnabled: true
-                                                cursorShape: Qt.PointingHandCursor
-                                                onClicked: backend.setSourceFilter(modelData.key)
-                                            }
+                                            text: modelData.label
+                                            compact: true
+                                            selected: backend.sourceFilter === modelData.key
+                                            primary: backend.sourceFilter === modelData.key
+                                            onClicked: backend.setSourceFilter(modelData.key)
                                         }
                                     }
 
                                     Item { Layout.fillWidth: true }
 
-                                    Label {
+                                    Text {
                                         visible: !backend.searching && (backend.searchQuery.length > 0 || backend.searchResults.length > 0)
+                                        textFormat: Text.PlainText
                                         text: qsTr("%n results", "", backend.searchResults.length)
-                                        color: "#828294"
-                                        font.pixelSize: 12
+                                        color: theme.textFaint
+                                        font.family: theme.fontFamily
+                                        font.pixelSize: theme.fontBodySmall
                                     }
                                 }
                             }
@@ -1510,7 +1137,7 @@ ApplicationWindow {
                                 anchors.right: parent.right
                                 anchors.bottom: parent.bottom
                                 height: 1
-                                color: "#1f1f27"
+                                color: theme.track
                             }
                         }
 
@@ -1522,15 +1149,18 @@ ApplicationWindow {
 
                             ColumnLayout {
                                 anchors.centerIn: parent
-                                spacing: 12
-                                BusyIndicator {
+                                spacing: theme.space(12)
+                                OmSpinner {
                                     Layout.alignment: Qt.AlignHCenter
                                     running: parent.parent.visible
+                                    size: theme.space(22)
                                 }
-                                Label {
+                                Text {
+                                    textFormat: Text.PlainText
                                     text: qsTr("Searching repositories, Flathub, GitHub, and the web…")
-                                    color: "#9898aa"
-                                    font.pixelSize: 13
+                                    color: theme.textDim
+                                    font.family: theme.fontFamily
+                                    font.pixelSize: theme.fontBody
                                 }
                             }
                         }
@@ -1544,61 +1174,46 @@ ApplicationWindow {
                             ColumnLayout {
                                 anchors.centerIn: parent
                                 width: Math.min(parent.width - 64, 540)
-                                spacing: 14
+                                spacing: theme.space(12)
 
-                                Label {
+                                Text {
                                     Layout.fillWidth: true
                                     horizontalAlignment: Text.AlignHCenter
+                                    textFormat: Text.PlainText
                                     text: qsTr("Find apps across repos, Flathub, GitHub & the web")
-                                    color: "#f0f0f6"
-                                    font.pixelSize: 18
-                                    font.weight: Font.DemiBold
+                                    color: theme.foreground
+                                    font.family: theme.fontFamily
+                                    font.pixelSize: theme.fontHeading
+                                    font.bold: true
+                                    wrapMode: Text.Wrap
                                 }
 
-                                Label {
+                                Text {
                                     Layout.fillWidth: true
                                     horizontalAlignment: Text.AlignHCenter
+                                    textFormat: Text.PlainText
                                     text: qsTr("Search Arch & Omarchy repos, AUR, Flathub, GitHub Releases (.AppImage, .deb, archives, .pkg), local Downloads, or scan web pages for direct Linux downloads.")
-                                    color: "#9494a6"
-                                    font.pixelSize: 13
+                                    color: theme.textDim
+                                    font.family: theme.fontFamily
+                                    font.pixelSize: theme.fontBody
                                     wrapMode: Text.Wrap
                                 }
 
                                 Flow {
                                     Layout.alignment: Qt.AlignHCenter
-                                    Layout.topMargin: 6
-                                    spacing: 8
+                                    Layout.topMargin: theme.space(6)
+                                    spacing: theme.space(8)
 
                                     Repeater {
                                         model: ["ripgrep", "btop", "obsidian", "zed", "spotify", "vlc"]
-                                        delegate: Rectangle {
+                                        delegate: OmButton {
                                             required property string modelData
-                                            implicitWidth: chipLbl.implicitWidth + 20
-                                            implicitHeight: 30
-                                            radius: theme.radius
-                                            color: chipMouse.containsMouse ? "#24242f" : "#17171e"
-                                            border.color: "#2b2b38"
-                                            border.width: 1
-
-                                            Label {
-                                                id: chipLbl
-                                                anchors.centerIn: parent
-                                                text: modelData
-                                                color: "#d4d4e0"
-                                                font.pixelSize: 12
-                                                font.family: "monospace"
-                                            }
-
-                                            MouseArea {
-                                                id: chipMouse
-                                                anchors.fill: parent
-                                                hoverEnabled: true
-                                                cursorShape: Qt.PointingHandCursor
-                                                onClicked: {
-                                                    searchField.text = modelData
-                                                    win.selectedSearchIndex = 0
-                                                    backend.search(modelData)
-                                                }
+                                            text: modelData
+                                            compact: true
+                                            onClicked: {
+                                                searchField.text = modelData
+                                                win.selectedSearchIndex = 0
+                                                backend.search(modelData)
                                             }
                                         }
                                     }
@@ -1614,19 +1229,23 @@ ApplicationWindow {
 
                             ColumnLayout {
                                 anchors.centerIn: parent
-                                spacing: 8
-                                Label {
+                                spacing: theme.space(8)
+                                Text {
                                     Layout.alignment: Qt.AlignHCenter
+                                    textFormat: Text.PlainText
                                     text: qsTr("No results for \"%1\"").arg(backend.searchQuery)
-                                    color: "#e6e6ee"
-                                    font.pixelSize: 16
-                                    font.weight: Font.Medium
+                                    color: theme.foreground
+                                    font.family: theme.fontFamily
+                                    font.pixelSize: theme.fontTitle
+                                    font.bold: true
                                 }
-                                Label {
+                                Text {
                                     Layout.alignment: Qt.AlignHCenter
+                                    textFormat: Text.PlainText
                                     text: qsTr("Try another keyword or switch source filters above.")
-                                    color: "#88889a"
-                                    font.pixelSize: 13
+                                    color: theme.textDim
+                                    font.family: theme.fontFamily
+                                    font.pixelSize: theme.fontBody
                                 }
                             }
                         }
@@ -1643,16 +1262,17 @@ ApplicationWindow {
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
                                 clip: true
-                                spacing: 8
-                                topMargin: 12
-                                bottomMargin: 20
+                                spacing: theme.space(6)
+                                topMargin: theme.space(12)
+                                bottomMargin: theme.space(18)
                                 model: backend.searchResults
-                                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                                ScrollBar.vertical: OmScrollBar { policy: ScrollBar.AsNeeded }
 
                                 delegate: Item {
                                     required property var modelData
                                     required property int index
-                                    property bool isInstallable: modelData.installable !== false
+                                    readonly property bool isInstallable: modelData.installable !== false
+                                    readonly property bool isSelected: index === win.selectedSearchIndex
                                     width: resultsList.width
                                     height: resCard.implicitHeight
 
@@ -1660,21 +1280,38 @@ ApplicationWindow {
                                         id: resCard
                                         anchors.left: parent.left
                                         anchors.right: parent.right
-                                        anchors.leftMargin: 16
-                                        anchors.rightMargin: 16
-                                        implicitHeight: resCol.implicitHeight + 22
+                                        anchors.leftMargin: theme.space(16)
+                                        anchors.rightMargin: theme.space(16)
+                                        implicitHeight: resCol.implicitHeight + theme.space(20)
                                         radius: theme.radius
                                         opacity: isInstallable ? 1.0 : 0.48
-                                        color: !isInstallable
-                                               ? (index === win.selectedSearchIndex ? "#17171d" : "#121216")
-                                               : (index === win.selectedSearchIndex ? "#1c1c25" : "#15151a")
-                                        border.color: index === win.selectedSearchIndex
-                                                      ? (isInstallable ? theme.accent : "#4c4c5c")
-                                                      : (isInstallable ? "#24242e" : "#1c1c24")
-                                        border.width: 1
+                                        color: isSelected ? theme.menuSelectedBackground
+                                             : resMouse.containsMouse ? theme.hoverFill
+                                             : theme.normalFill
+                                        border.color: isSelected
+                                                      ? (isInstallable ? theme.accentColor : theme.normalBorder)
+                                                      : (resMouse.containsMouse ? theme.hoverBorder : theme.track)
+                                        border.width: Math.max(1, theme.normalBorderWidth)
+
+                                        Behavior on color { ColorAnimation { duration: theme.duration(80) } }
+                                        Behavior on border.color { ColorAnimation { duration: theme.duration(80) } }
+
+                                        Rectangle {
+                                            visible: isSelected && isInstallable
+                                            anchors.left: parent.left
+                                            anchors.top: parent.top
+                                            anchors.bottom: parent.bottom
+                                            anchors.topMargin: theme.radius > 0 ? Math.min(theme.radius, 5) : 0
+                                            anchors.bottomMargin: theme.radius > 0 ? Math.min(theme.radius, 5) : 0
+                                            width: theme.space(3)
+                                            radius: theme.radius > 0 ? 1 : 0
+                                            color: theme.accentColor
+                                        }
 
                                         MouseArea {
+                                            id: resMouse
                                             anchors.fill: parent
+                                            hoverEnabled: true
                                             cursorShape: Qt.PointingHandCursor
                                             onClicked: win.selectedSearchIndex = index
                                         }
@@ -1682,164 +1319,96 @@ ApplicationWindow {
                                         ColumnLayout {
                                             id: resCol
                                             anchors.fill: parent
-                                            anchors.margins: 12
-                                            spacing: 5
+                                            anchors.leftMargin: theme.space(14)
+                                            anchors.rightMargin: theme.space(12)
+                                            anchors.topMargin: theme.space(10)
+                                            anchors.bottomMargin: theme.space(10)
+                                            spacing: theme.space(5)
 
                                             Flow {
                                                 Layout.fillWidth: true
-                                                spacing: 6
+                                                spacing: theme.space(6)
 
-                                                Label {
+                                                Text {
+                                                    textFormat: Text.PlainText
                                                     text: modelData.source === "github" && !modelData.assetName
                                                           ? (modelData.repository || modelData.name)
                                                           : (modelData.displayName || modelData.name)
-                                                    color: isInstallable ? "#f4f4f8" : "#8e8e9e"
-                                                    font.pixelSize: 14
-                                                    font.weight: Font.DemiBold
+                                                    color: isInstallable ? (isSelected ? theme.selectedText : theme.foreground) : theme.textDim
+                                                    font.family: theme.fontFamily
+                                                    font.pixelSize: theme.fontSubtitle
+                                                    font.bold: true
                                                 }
 
-                                                Rectangle {
+                                                OmBadge {
                                                     visible: isInstallable && index === 0 && backend.searchResults.length > 1 && modelData.kind !== "webpage"
-                                                    implicitWidth: bestTagLbl.implicitWidth + 10
-                                                    implicitHeight: 19
-                                                    radius: Math.min(4, theme.radius)
-                                                    color: "#1e2e24"
-                                                    Label {
-                                                        id: bestTagLbl
-                                                        anchors.centerIn: parent
-                                                        text: qsTr("Best")
-                                                        color: "#8ce09b"
-                                                        font.pixelSize: 10
-                                                        font.weight: Font.Bold
-                                                    }
+                                                    text: qsTr("Best")
+                                                    tone: "success"
                                                 }
 
-                                                Rectangle {
+                                                OmBadge {
                                                     visible: !isInstallable
-                                                    implicitWidth: unavailTagLbl.implicitWidth + 10
-                                                    implicitHeight: 19
-                                                    radius: Math.min(4, theme.radius)
-                                                    color: "#2b1d20"
-                                                    Label {
-                                                        id: unavailTagLbl
-                                                        anchors.centerIn: parent
-                                                        text: qsTr("Unavailable")
-                                                        color: "#d4909a"
-                                                        font.pixelSize: 10
-                                                        font.weight: Font.Bold
-                                                    }
+                                                    text: qsTr("Unavailable")
+                                                    tone: "urgent"
                                                 }
 
-                                                Rectangle {
-                                                    implicitWidth: resSrcLbl.implicitWidth + 10
-                                                    implicitHeight: 19
-                                                    radius: Math.min(4, theme.radius)
-                                                    color: modelData.repository === "omarchy" ? "#262838" : "#22222c"
-                                                    Label {
-                                                        id: resSrcLbl
-                                                        anchors.centerIn: parent
-                                                        text: win.sourceBadgeLabel(modelData.source, modelData.repository, modelData.kind)
-                                                        color: modelData.repository === "omarchy" ? theme.accent : "#a8adc0"
-                                                        font.pixelSize: 10
-                                                        font.weight: Font.Bold
-                                                    }
+                                                OmBadge {
+                                                    text: win.sourceBadgeLabel(modelData.source, modelData.repository, modelData.kind)
+                                                    tone: modelData.repository === "omarchy" ? "accent" : ""
                                                 }
 
-                                                Rectangle {
+                                                OmBadge {
                                                     visible: Boolean(modelData.kind && modelData.kind !== modelData.source && modelData.source !== "local")
-                                                    implicitWidth: resKindLbl.implicitWidth + 10
-                                                    implicitHeight: 19
-                                                    radius: Math.min(4, theme.radius)
-                                                    color: "#202330"
-                                                    Label {
-                                                        id: resKindLbl
-                                                        anchors.centerIn: parent
-                                                        text: (modelData.kind || "").toUpperCase()
-                                                        color: "#98a8cc"
-                                                        font.pixelSize: 10
-                                                    }
+                                                    text: (modelData.kind || "").toUpperCase()
+                                                    tone: "accent"
                                                 }
 
-                                                Rectangle {
+                                                OmBadge {
                                                     visible: (modelData.version || "").length > 0
-                                                    implicitWidth: resVerLbl.implicitWidth + 10
-                                                    implicitHeight: 19
-                                                    radius: Math.min(4, theme.radius)
-                                                    color: "#1e1e26"
-                                                    Label {
-                                                        id: resVerLbl
-                                                        anchors.centerIn: parent
-                                                        text: modelData.version || ""
-                                                        color: "#9898aa"
-                                                        font.pixelSize: 11
-                                                        font.family: "monospace"
-                                                    }
+                                                    text: modelData.version || ""
+                                                    tone: "muted"
                                                 }
 
-                                                Rectangle {
+                                                OmBadge {
                                                     visible: (modelData.votesOrStars || 0) > 0
-                                                    implicitWidth: starsLbl.implicitWidth + 10
-                                                    implicitHeight: 19
-                                                    radius: Math.min(4, theme.radius)
-                                                    color: "#1e1e26"
-                                                    Label {
-                                                        id: starsLbl
-                                                        anchors.centerIn: parent
-                                                        text: (modelData.source === "github" ? "★ " : "▲ ") + win.formatCount(modelData.votesOrStars, translator.language)
-                                                        color: "#b4b4c6"
-                                                        font.pixelSize: 10
-                                                    }
+                                                    text: (modelData.source === "github" ? "★ " : "▲ ") + win.formatCount(modelData.votesOrStars, translator.language)
+                                                    tone: "muted"
                                                 }
 
-                                                Rectangle {
+                                                OmBadge {
                                                     visible: Boolean(modelData.installedByParcel)
-                                                    implicitWidth: parcelTagLbl.implicitWidth + 10
-                                                    implicitHeight: 19
-                                                    radius: Math.min(4, theme.radius)
-                                                    color: "#1c2e20"
-                                                    Label {
-                                                        id: parcelTagLbl
-                                                        anchors.centerIn: parent
-                                                        text: qsTr("Installed")
-                                                        color: "#8ce09b"
-                                                        font.pixelSize: 10
-                                                        font.weight: Font.Medium
-                                                    }
+                                                    text: qsTr("Installed")
+                                                    tone: "success"
                                                 }
 
-                                                Rectangle {
+                                                OmBadge {
                                                     visible: !modelData.installedByParcel && Boolean(modelData.installedOnSystem)
-                                                    implicitWidth: sysTagLbl.implicitWidth + 10
-                                                    implicitHeight: 19
-                                                    radius: Math.min(4, theme.radius)
-                                                    color: "#222430"
-                                                    Label {
-                                                        id: sysTagLbl
-                                                        anchors.centerIn: parent
-                                                        text: qsTr("On system")
-                                                        color: "#9ea8c4"
-                                                        font.pixelSize: 10
-                                                    }
+                                                    text: qsTr("On system")
+                                                    tone: "muted"
                                                 }
                                             }
 
-                                            Label {
+                                            Text {
                                                 Layout.fillWidth: true
                                                 visible: !isInstallable && (modelData.unavailableReason || "").length > 0
+                                                textFormat: Text.PlainText
                                                 text: modelData.unavailableReason || ""
-                                                color: "#c88d96"
-                                                font.pixelSize: 11
+                                                color: theme.urgent
+                                                font.family: theme.fontFamily
+                                                font.pixelSize: theme.fontBodySmall
                                                 elide: Text.ElideRight
                                                 maximumLineCount: 2
                                                 wrapMode: Text.Wrap
                                             }
 
-                                            Label {
+                                            Text {
                                                 Layout.fillWidth: true
                                                 visible: (modelData.description || "").length > 0
+                                                textFormat: Text.PlainText
                                                 text: modelData.description || ""
-                                                color: isInstallable ? "#9494a8" : "#6c6c7c"
-                                                font.pixelSize: 12
+                                                color: isInstallable ? theme.textDim : theme.textFaint
+                                                font.family: theme.fontFamily
+                                                font.pixelSize: theme.fontBodySmall
                                                 elide: Text.ElideRight
                                                 maximumLineCount: 2
                                                 wrapMode: Text.Wrap
@@ -1851,7 +1420,7 @@ ApplicationWindow {
 
                             DetailInspectorPane {
                                 id: searchInspector
-                                Layout.preferredWidth: 360
+                                Layout.preferredWidth: theme.space(370)
                                 Layout.fillHeight: true
                                 item: win.selectedSearchItem
                                 onInstallRequested: function(it, mode, addMenu, cat) {
@@ -1866,7 +1435,7 @@ ApplicationWindow {
                     }
                 }
 
-                // TAB 2: Downloads (Master-Detail: .AppImage, .pkg.tar.*, .deb, Linux archives, .flatpakref, scripts)
+                // TAB 2: Downloads (Master-Detail)
                 Item {
                     ColumnLayout {
                         anchors.fill: parent
@@ -1874,114 +1443,59 @@ ApplicationWindow {
 
                         Rectangle {
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 56
-                            color: "#111115"
+                            Layout.preferredHeight: theme.space(50)
+                            color: "transparent"
 
                             RowLayout {
                                 anchors.fill: parent
-                                anchors.leftMargin: 20
-                                anchors.rightMargin: 20
-                                spacing: 10
+                                anchors.leftMargin: theme.space(18)
+                                anchors.rightMargin: theme.space(18)
+                                spacing: theme.space(8)
 
                                 ColumnLayout {
                                     Layout.fillWidth: true
-                                    spacing: 2
+                                    spacing: theme.space(2)
 
-                                    Label {
+                                    Text {
+                                        textFormat: Text.PlainText
                                         text: backend.downloadsCount > 0
                                               ? qsTr("%1 installable package(s) in Downloads").arg(win.formatCount(backend.downloadsCount, translator.language))
                                               : qsTr("Downloads Folder")
-                                        color: "#ececf4"
-                                        font.pixelSize: 13
-                                        font.weight: Font.DemiBold
+                                        color: theme.foreground
+                                        font.family: theme.fontFamily
+                                        font.pixelSize: theme.fontBody
+                                        font.bold: true
                                     }
 
-                                    Label {
-                                        text: backend.downloadsDir
-                                        color: "#78788a"
-                                        font.pixelSize: 11
-                                        font.family: "monospace"
-                                        elide: Text.ElideMiddle
+                                    Text {
                                         Layout.fillWidth: true
+                                        textFormat: Text.PlainText
+                                        text: backend.downloadsDir
+                                        color: theme.textFaint
+                                        font.family: theme.fontFamily
+                                        font.pixelSize: theme.fontCaption
+                                        elide: Text.ElideMiddle
                                     }
                                 }
 
-                                Rectangle {
-                                    implicitWidth: changeDirLbl.implicitWidth + 18
-                                    implicitHeight: 32
-                                    radius: theme.radius
-                                    color: changeDirMouse.containsMouse ? "#25252e" : "#1c1c23"
-                                    border.color: "#2c2c37"
-                                    border.width: 1
-
-                                    Label {
-                                        id: changeDirLbl
-                                        anchors.centerIn: parent
-                                        text: qsTr("Change Folder…")
-                                        color: "#d4d4e0"
-                                        font.pixelSize: 12
-                                        font.weight: Font.Medium
-                                    }
-
-                                    MouseArea {
-                                        id: changeDirMouse
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: folderDialog.open()
-                                    }
+                                OmButton {
+                                    text: qsTr("Change Folder…")
+                                    compact: true
+                                    onClicked: folderDialog.open()
                                 }
 
-                                Rectangle {
-                                    implicitWidth: refreshDlLbl.implicitWidth + 18
-                                    implicitHeight: 32
-                                    radius: theme.radius
-                                    color: refreshDlMouse.containsMouse ? "#25252e" : "#1c1c23"
-                                    border.color: "#2c2c37"
-                                    border.width: 1
-
-                                    Label {
-                                        id: refreshDlLbl
-                                        anchors.centerIn: parent
-                                        text: qsTr("Refresh")
-                                        color: "#d4d4e0"
-                                        font.pixelSize: 12
-                                        font.weight: Font.Medium
-                                    }
-
-                                    MouseArea {
-                                        id: refreshDlMouse
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: backend.refreshDownloads()
-                                    }
+                                OmButton {
+                                    text: qsTr("Refresh")
+                                    compact: true
+                                    onClicked: backend.refreshDownloads()
                                 }
 
-                                Rectangle {
-                                    implicitWidth: pickFileLbl.implicitWidth + 22
-                                    implicitHeight: 32
-                                    radius: theme.radius
-                                    color: backend.busy ? "#2a2a32" : theme.accent
-                                    opacity: pickFileMouse.containsMouse && !backend.busy ? 0.9 : 1.0
-
-                                    Label {
-                                        id: pickFileLbl
-                                        anchors.centerIn: parent
-                                        text: qsTr("Install File…")
-                                        color: backend.busy ? "#8a8a98" : theme.accentForeground
-                                        font.pixelSize: 13
-                                        font.weight: Font.DemiBold
-                                    }
-
-                                    MouseArea {
-                                        id: pickFileMouse
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        enabled: !backend.busy
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: fileDialog.open()
-                                    }
+                                OmButton {
+                                    text: qsTr("Install File…")
+                                    primary: true
+                                    compact: true
+                                    enabled: !backend.busy
+                                    onClicked: fileDialog.open()
                                 }
                             }
 
@@ -1990,7 +1504,7 @@ ApplicationWindow {
                                 anchors.right: parent.right
                                 anchors.bottom: parent.bottom
                                 height: 1
-                                color: "#1f1f27"
+                                color: theme.track
                             }
                         }
 
@@ -2003,53 +1517,38 @@ ApplicationWindow {
                             ColumnLayout {
                                 anchors.centerIn: parent
                                 width: Math.min(parent.width - 64, 500)
-                                spacing: 14
+                                spacing: theme.space(12)
 
-                                Label {
+                                Text {
                                     Layout.fillWidth: true
                                     horizontalAlignment: Text.AlignHCenter
+                                    textFormat: Text.PlainText
                                     text: qsTr("No packages found in Downloads")
-                                    color: "#f0f0f5"
-                                    font.pixelSize: 18
-                                    font.weight: Font.DemiBold
+                                    color: theme.foreground
+                                    font.family: theme.fontFamily
+                                    font.pixelSize: theme.fontHeading
+                                    font.bold: true
                                     wrapMode: Text.Wrap
                                 }
 
-                                Label {
+                                Text {
                                     Layout.fillWidth: true
                                     horizontalAlignment: Text.AlignHCenter
+                                    textFormat: Text.PlainText
                                     text: qsTr("Drop an .AppImage, .pkg.tar.*, .deb, .tar.gz/.tar.xz/.zip archive, or .flatpakref into %1 and it will appear here automatically.").arg(backend.downloadsDir)
-                                    color: "#9494a6"
-                                    font.pixelSize: 13
+                                    color: theme.textDim
+                                    font.family: theme.fontFamily
+                                    font.pixelSize: theme.fontBody
                                     wrapMode: Text.Wrap
                                 }
 
-                                Rectangle {
+                                OmButton {
                                     Layout.alignment: Qt.AlignHCenter
-                                    Layout.topMargin: 6
-                                    implicitWidth: emptyPickLbl.implicitWidth + 28
-                                    implicitHeight: 38
-                                    radius: theme.radius
-                                    color: backend.busy ? "#2a2a32" : theme.accent
-                                    opacity: emptyPickMouse.containsMouse && !backend.busy ? 0.9 : 1.0
-
-                                    Label {
-                                        id: emptyPickLbl
-                                        anchors.centerIn: parent
-                                        text: qsTr("Choose Package or Archive…")
-                                        color: backend.busy ? "#8a8a98" : theme.accentForeground
-                                        font.pixelSize: 14
-                                        font.weight: Font.DemiBold
-                                    }
-
-                                    MouseArea {
-                                        id: emptyPickMouse
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        enabled: !backend.busy
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: fileDialog.open()
-                                    }
+                                    Layout.topMargin: theme.space(6)
+                                    text: qsTr("Choose Package or Archive…")
+                                    primary: true
+                                    enabled: !backend.busy
+                                    onClicked: fileDialog.open()
                                 }
                             }
                         }
@@ -2066,16 +1565,17 @@ ApplicationWindow {
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
                                 clip: true
-                                spacing: 8
-                                topMargin: 12
-                                bottomMargin: 20
+                                spacing: theme.space(6)
+                                topMargin: theme.space(12)
+                                bottomMargin: theme.space(18)
                                 model: backend.downloadPackages
-                                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                                ScrollBar.vertical: OmScrollBar { policy: ScrollBar.AsNeeded }
 
                                 delegate: Item {
                                     required property var modelData
                                     required property int index
-                                    property bool isInstallable: modelData.installable !== false
+                                    readonly property bool isInstallable: modelData.installable !== false
+                                    readonly property bool isSelected: index === win.selectedDownloadIndex
                                     width: downloadsList.width
                                     height: dlCard.implicitHeight
 
@@ -2083,21 +1583,38 @@ ApplicationWindow {
                                         id: dlCard
                                         anchors.left: parent.left
                                         anchors.right: parent.right
-                                        anchors.leftMargin: 16
-                                        anchors.rightMargin: 16
-                                        implicitHeight: dlCol.implicitHeight + 22
+                                        anchors.leftMargin: theme.space(16)
+                                        anchors.rightMargin: theme.space(16)
+                                        implicitHeight: dlCol.implicitHeight + theme.space(20)
                                         radius: theme.radius
                                         opacity: isInstallable ? 1.0 : 0.48
-                                        color: !isInstallable
-                                               ? (index === win.selectedDownloadIndex ? "#17171d" : "#121216")
-                                               : (index === win.selectedDownloadIndex ? "#1c1c25" : "#15151a")
-                                        border.color: index === win.selectedDownloadIndex
-                                                      ? (isInstallable ? theme.accent : "#4c4c5c")
-                                                      : (isInstallable ? "#24242e" : "#1c1c24")
-                                        border.width: 1
+                                        color: isSelected ? theme.menuSelectedBackground
+                                             : dlMouse.containsMouse ? theme.hoverFill
+                                             : theme.normalFill
+                                        border.color: isSelected
+                                                      ? (isInstallable ? theme.accentColor : theme.normalBorder)
+                                                      : (dlMouse.containsMouse ? theme.hoverBorder : theme.track)
+                                        border.width: Math.max(1, theme.normalBorderWidth)
+
+                                        Behavior on color { ColorAnimation { duration: theme.duration(80) } }
+                                        Behavior on border.color { ColorAnimation { duration: theme.duration(80) } }
+
+                                        Rectangle {
+                                            visible: isSelected && isInstallable
+                                            anchors.left: parent.left
+                                            anchors.top: parent.top
+                                            anchors.bottom: parent.bottom
+                                            anchors.topMargin: theme.radius > 0 ? Math.min(theme.radius, 5) : 0
+                                            anchors.bottomMargin: theme.radius > 0 ? Math.min(theme.radius, 5) : 0
+                                            width: theme.space(3)
+                                            radius: theme.radius > 0 ? 1 : 0
+                                            color: theme.accentColor
+                                        }
 
                                         MouseArea {
+                                            id: dlMouse
                                             anchors.fill: parent
+                                            hoverEnabled: true
                                             cursorShape: Qt.PointingHandCursor
                                             onClicked: win.selectedDownloadIndex = index
                                         }
@@ -2105,132 +1622,82 @@ ApplicationWindow {
                                         ColumnLayout {
                                             id: dlCol
                                             anchors.fill: parent
-                                            anchors.margins: 12
-                                            spacing: 5
+                                            anchors.leftMargin: theme.space(14)
+                                            anchors.rightMargin: theme.space(12)
+                                            anchors.topMargin: theme.space(10)
+                                            anchors.bottomMargin: theme.space(10)
+                                            spacing: theme.space(5)
 
                                             Flow {
                                                 Layout.fillWidth: true
-                                                spacing: 6
+                                                spacing: theme.space(6)
 
-                                                Label {
+                                                Text {
+                                                    textFormat: Text.PlainText
                                                     text: modelData.displayName || modelData.name
-                                                    color: isInstallable ? "#f4f4f8" : "#8e8e9e"
-                                                    font.pixelSize: 14
-                                                    font.weight: Font.DemiBold
+                                                    color: isInstallable ? (isSelected ? theme.selectedText : theme.foreground) : theme.textDim
+                                                    font.family: theme.fontFamily
+                                                    font.pixelSize: theme.fontSubtitle
+                                                    font.bold: true
                                                 }
 
-                                                Rectangle {
+                                                OmBadge {
                                                     visible: !isInstallable
-                                                    implicitWidth: dlUnavailLbl.implicitWidth + 10
-                                                    implicitHeight: 19
-                                                    radius: Math.min(4, theme.radius)
-                                                    color: "#2b1d20"
-                                                    Label {
-                                                        id: dlUnavailLbl
-                                                        anchors.centerIn: parent
-                                                        text: qsTr("Unavailable")
-                                                        color: "#d4909a"
-                                                        font.pixelSize: 10
-                                                        font.weight: Font.Bold
-                                                    }
+                                                    text: qsTr("Unavailable")
+                                                    tone: "urgent"
                                                 }
 
-                                                Rectangle {
-                                                    implicitWidth: dlKindLbl.implicitWidth + 10
-                                                    implicitHeight: 19
-                                                    radius: Math.min(4, theme.radius)
-                                                    color: "#252736"
-                                                    Label {
-                                                        id: dlKindLbl
-                                                        anchors.centerIn: parent
-                                                        text: win.sourceBadgeLabel(modelData.source, modelData.repository, modelData.kind)
-                                                        color: theme.accent
-                                                        font.pixelSize: 10
-                                                        font.weight: Font.Bold
-                                                    }
+                                                OmBadge {
+                                                    text: win.sourceBadgeLabel(modelData.source, modelData.repository, modelData.kind)
+                                                    tone: "accent"
                                                 }
 
-                                                Rectangle {
+                                                OmBadge {
                                                     visible: (modelData.version || "").length > 0
-                                                    implicitWidth: dlVerLbl.implicitWidth + 10
-                                                    implicitHeight: 19
-                                                    radius: Math.min(4, theme.radius)
-                                                    color: "#1e1e26"
-                                                    Label {
-                                                        id: dlVerLbl
-                                                        anchors.centerIn: parent
-                                                        text: modelData.version || ""
-                                                        color: "#9898aa"
-                                                        font.pixelSize: 11
-                                                        font.family: "monospace"
-                                                    }
+                                                    text: modelData.version || ""
+                                                    tone: "muted"
                                                 }
 
-                                                Rectangle {
+                                                OmBadge {
                                                     visible: (modelData.sizeLabel || "").length > 0
-                                                    implicitWidth: dlSizeLbl.implicitWidth + 10
-                                                    implicitHeight: 19
-                                                    radius: Math.min(4, theme.radius)
-                                                    color: "#1e1e26"
-                                                    Label {
-                                                        id: dlSizeLbl
-                                                        anchors.centerIn: parent
-                                                        text: modelData.sizeLabel || ""
-                                                        color: "#8e8ea2"
-                                                        font.pixelSize: 10
-                                                    }
+                                                    text: modelData.sizeLabel || ""
+                                                    tone: "muted"
                                                 }
 
-                                                Rectangle {
+                                                OmBadge {
                                                     visible: Boolean(modelData.updateAvailable)
-                                                    implicitWidth: dlUpdLbl.implicitWidth + 10
-                                                    implicitHeight: 19
-                                                    radius: Math.min(4, theme.radius)
-                                                    color: theme.accent
-                                                    Label {
-                                                        id: dlUpdLbl
-                                                        anchors.centerIn: parent
-                                                        text: qsTr("Newer than %1").arg(modelData.installedVersion || "")
-                                                        color: theme.accentForeground
-                                                        font.pixelSize: 10
-                                                        font.weight: Font.Bold
-                                                    }
+                                                    text: qsTr("Newer than %1").arg(modelData.installedVersion || "")
+                                                    tone: "accent"
+                                                    filled: true
                                                 }
 
-                                                Rectangle {
+                                                OmBadge {
                                                     visible: Boolean(modelData.installedByParcel) && !modelData.updateAvailable
-                                                    implicitWidth: dlInstLbl.implicitWidth + 10
-                                                    implicitHeight: 19
-                                                    radius: Math.min(4, theme.radius)
-                                                    color: "#1c2e20"
-                                                    Label {
-                                                        id: dlInstLbl
-                                                        anchors.centerIn: parent
-                                                        text: qsTr("Installed")
-                                                        color: "#8ce09b"
-                                                        font.pixelSize: 10
-                                                        font.weight: Font.Medium
-                                                    }
+                                                    text: qsTr("Installed")
+                                                    tone: "success"
                                                 }
                                             }
 
-                                            Label {
+                                            Text {
                                                 Layout.fillWidth: true
                                                 visible: !isInstallable && (modelData.unavailableReason || "").length > 0
+                                                textFormat: Text.PlainText
                                                 text: modelData.unavailableReason || ""
-                                                color: "#c88d96"
-                                                font.pixelSize: 11
+                                                color: theme.urgent
+                                                font.family: theme.fontFamily
+                                                font.pixelSize: theme.fontBodySmall
                                                 elide: Text.ElideRight
                                                 maximumLineCount: 2
                                                 wrapMode: Text.Wrap
                                             }
 
-                                            Label {
+                                            Text {
                                                 Layout.fillWidth: true
+                                                textFormat: Text.PlainText
                                                 text: modelData.fileName + (modelData.modifiedAt ? ("  ·  " + win.formatCheckedTime(modelData.modifiedAt, translator.language)) : "")
-                                                color: "#7c7c90"
-                                                font.pixelSize: 11
-                                                font.family: "monospace"
+                                                color: theme.textFaint
+                                                font.family: theme.fontFamily
+                                                font.pixelSize: theme.fontCaption
                                                 elide: Text.ElideMiddle
                                             }
                                         }
@@ -2240,7 +1707,7 @@ ApplicationWindow {
 
                             DetailInspectorPane {
                                 id: downloadsInspector
-                                Layout.preferredWidth: 360
+                                Layout.preferredWidth: theme.space(370)
                                 Layout.fillHeight: true
                                 item: win.selectedDownloadItem
                                 onInstallRequested: function(it, mode, addMenu, cat) {
@@ -2260,51 +1727,46 @@ ApplicationWindow {
             Rectangle {
                 visible: win.logVisible
                 Layout.fillWidth: true
-                Layout.preferredHeight: 180
-                color: "#0b0b0d"
+                Layout.preferredHeight: theme.space(180)
+                color: theme.darkBackground
 
                 Rectangle {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.top
                     height: 1
-                    color: "#262630"
+                    color: theme.track
                 }
 
                 ColumnLayout {
                     anchors.fill: parent
-                    anchors.margins: 12
-                    spacing: 8
+                    anchors.margins: theme.space(12)
+                    spacing: theme.space(6)
 
                     RowLayout {
                         Layout.fillWidth: true
-                        Label {
+                        spacing: theme.space(6)
+
+                        Text {
+                            textFormat: Text.PlainText
                             text: qsTr("Activity Log")
-                            color: "#c4c4d2"
-                            font.pixelSize: 12
-                            font.weight: Font.DemiBold
+                            color: theme.textDim
+                            font.family: theme.fontFamily
+                            font.pixelSize: theme.fontCaption
+                            font.bold: true
                         }
                         Item { Layout.fillWidth: true }
-                        Label {
+                        OmButton {
                             text: qsTr("Clear")
-                            color: "#88889a"
-                            font.pixelSize: 12
-                            MouseArea {
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: backend.clearLog()
-                            }
+                            bordered: false
+                            compact: true
+                            onClicked: backend.clearLog()
                         }
-                        Label {
-                            Layout.leftMargin: 12
+                        OmButton {
                             text: qsTr("Close")
-                            color: "#88889a"
-                            font.pixelSize: 12
-                            MouseArea {
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: win.logVisible = false
-                            }
+                            bordered: false
+                            compact: true
+                            onClicked: win.logVisible = false
                         }
                     }
 
@@ -2312,13 +1774,16 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         clip: true
+                        ScrollBar.vertical: OmScrollBar { policy: ScrollBar.AsNeeded }
 
                         TextArea {
                             readOnly: true
                             text: backend.activityLog.length > 0 ? backend.activityLog : qsTr("No activity yet.")
-                            color: "#b4b8c8"
-                            font.family: "monospace"
-                            font.pixelSize: 12
+                            color: theme.foreground
+                            selectionColor: theme.selectionFill
+                            selectedTextColor: theme.foreground
+                            font.family: theme.fontFamily
+                            font.pixelSize: theme.fontBodySmall
                             background: null
                             wrapMode: TextArea.Wrap
                         }
@@ -2399,47 +1864,51 @@ ApplicationWindow {
             Rectangle {
                 visible: fileDropArea.containsDrag
                 anchors.fill: parent
-                color: Qt.rgba(0.05, 0.06, 0.09, 0.86)
+                color: theme.scrim
                 z: 999
 
                 Rectangle {
                     anchors.centerIn: parent
                     width: Math.min(parent.width - 64, 440)
-                    implicitHeight: dropCol.implicitHeight + 48
+                    implicitHeight: dropCol.implicitHeight + theme.space(44)
                     radius: theme.radius
-                    color: "#171822"
-                    border.color: theme.accent
-                    border.width: 2
+                    color: theme.background
+                    border.color: theme.accentColor
+                    border.width: theme.space(2)
 
                     ColumnLayout {
                         id: dropCol
                         anchors.centerIn: parent
-                        width: parent.width - 36
-                        spacing: 10
+                        width: parent.width - theme.space(36)
+                        spacing: theme.space(10)
 
                         Image {
                             Layout.alignment: Qt.AlignHCenter
                             source: "qrc:/parcel.png"
-                            Layout.preferredWidth: 52
-                            Layout.preferredHeight: 52
+                            Layout.preferredWidth: theme.space(48)
+                            Layout.preferredHeight: theme.space(48)
                             fillMode: Image.PreserveAspectFit
                             smooth: true
                             mipmap: true
                         }
-                        Label {
+                        Text {
                             Layout.fillWidth: true
                             horizontalAlignment: Text.AlignHCenter
+                            textFormat: Text.PlainText
                             text: qsTr("Drop Package to Inspect & Install")
-                            color: "#f4f4f8"
-                            font.pixelSize: 16
-                            font.weight: Font.DemiBold
+                            color: theme.foreground
+                            font.family: theme.fontFamily
+                            font.pixelSize: theme.fontHeading
+                            font.bold: true
                         }
-                        Label {
+                        Text {
                             Layout.fillWidth: true
                             horizontalAlignment: Text.AlignHCenter
+                            textFormat: Text.PlainText
                             text: qsTr("Supports .AppImage, .deb, .rpm, .pkg.tar.*, Linux archives, and .flatpakref")
-                            color: "#98a0b8"
-                            font.pixelSize: 12
+                            color: theme.textDim
+                            font.family: theme.fontFamily
+                            font.pixelSize: theme.fontBody
                             wrapMode: Text.Wrap
                         }
                     }

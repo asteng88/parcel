@@ -11,6 +11,15 @@
         <file alias="ShortcutOverlay.qml">ShortcutOverlay.qml</file>
         <file alias="AuthDialog.qml">AuthDialog.qml</file>
         <file alias="ConfirmDialog.qml">ConfirmDialog.qml</file>
+        <file alias="OmButton.qml">ui/OmButton.qml</file>
+        <file alias="OmBadge.qml">ui/OmBadge.qml</file>
+        <file alias="OmTextField.qml">ui/OmTextField.qml</file>
+        <file alias="OmDropdown.qml">ui/OmDropdown.qml</file>
+        <file alias="OmCheckbox.qml">ui/OmCheckbox.qml</file>
+        <file alias="OmKeycap.qml">ui/OmKeycap.qml</file>
+        <file alias="OmScrollBar.qml">ui/OmScrollBar.qml</file>
+        <file alias="OmSpinner.qml">ui/OmSpinner.qml</file>
+        <file alias="OmCard.qml">ui/OmCard.qml</file>
         <file alias="parcel.png">parcel.png</file>
         <file alias="skill/SKILL.md">skill/SKILL.md</file>
         <file alias="i18n/en.json">i18n/en.json</file>

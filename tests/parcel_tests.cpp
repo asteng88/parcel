@@ -530,6 +530,77 @@ private slots:
         QTRY_COMPARE(theme.radius(), 6);
     }
 
+    void themeReadsFullOmarchyPaletteAndShellTokens() {
+        QTemporaryDir dir;
+        QDir(dir.path()).mkpath("theme");
+        write(dir.path() + "/theme/colors.toml",
+              "mode = \"light\"\n"
+              "background = \"#eff1f5\"\n"
+              "dark_background = \"#e3e4e8\"\n"
+              "foreground = \"#4c4f69\"\n"
+              "dark_foreground = \"#9ca0b0\"\n"
+              "muted = \"#acb0be\"\n"
+              "accent = \"#1e66f5\"\n"
+              "red = \"#d20f39\"\n"
+              "green = \"#40a02b\"\n"
+              "yellow = \"#df8e1d\"\n");
+        write(dir.path() + "/theme/shell.toml",
+              "[font]\n"
+              "base-size = 14\n"
+              "[controls]\n"
+              "normal-fill-alpha = 0.06\n"
+              "normal-border-width = 2\n"
+              "[popups]\n"
+              "border = \"accent\"\n");
+
+        Theme theme(dir.path());
+        QCOMPARE(theme.mode(), QString("light"));
+        QVERIFY(theme.isLight());
+        QCOMPARE(theme.background(), QColor("#eff1f5"));
+        QCOMPARE(theme.darkBackground(), QColor("#e3e4e8"));
+        QCOMPARE(theme.foreground(), QColor("#4c4f69"));
+        QVERIFY(theme.textDim().lightness() < theme.background().lightness());
+        QVERIFY(theme.textFaint().lightness() < theme.background().lightness());
+        QCOMPARE(theme.accent(), QString("#1e66f5"));
+        QCOMPARE(theme.urgent(), QColor("#d20f39"));
+        QCOMPARE(theme.success(), QColor("#40a02b"));
+        QCOMPARE(theme.warning(), QColor("#df8e1d"));
+        QCOMPARE(theme.fontBaseSize(), 14);
+        QCOMPARE(theme.fontBody(), 14);
+        QCOMPARE(theme.normalBorderWidth(), 2);
+        QCOMPARE(theme.popupBorder(), QColor("#1e66f5"));
+        QVERIFY(theme.spacingScale() > 1.1);
+    }
+
+    void themeHonorsEnvOverrides() {
+        QTemporaryDir dir;
+        write(dir.path() + "/colors.toml",
+              "mode = \"dark\"\n"
+              "background = \"#1a1b26\"\n"
+              "foreground = \"#a9b1d6\"\n"
+              "accent = \"#7aa2f7\"\n");
+
+        qputenv("OMARCHY_UI_THEME_DIR", dir.path().toUtf8());
+        qputenv("OMARCHY_UI_ROUNDING", "8");
+        qputenv("OMARCHY_UI_REDUCE_MOTION", "1");
+        qputenv("OMARCHY_UI_FONT_FAMILY", "JetBrains Mono");
+
+        Theme theme;
+        QCOMPARE(theme.background(), QColor("#1a1b26"));
+        QCOMPARE(theme.foreground(), QColor("#a9b1d6"));
+        QCOMPARE(theme.accent(), QString("#7aa2f7"));
+        QCOMPARE(theme.radius(), 8);
+        QCOMPARE(theme.smallRadius(), 4);
+        QVERIFY(theme.reduceMotion());
+        QCOMPARE(theme.duration(280), 0);
+        QCOMPARE(theme.fontFamily(), QString("JetBrains Mono"));
+
+        qunsetenv("OMARCHY_UI_THEME_DIR");
+        qunsetenv("OMARCHY_UI_ROUNDING");
+        qunsetenv("OMARCHY_UI_REDUCE_MOTION");
+        qunsetenv("OMARCHY_UI_FONT_FAMILY");
+    }
+
     void translatorFallsBackToEnglish() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language", dir.path());

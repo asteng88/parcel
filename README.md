@@ -27,7 +27,7 @@
 
 **Parcel** is a fast, native **C++17 / Qt Quick** desktop application crafted specifically for **Omarchy** and **Arch Linux**. It unifies discovering, verifying, converting, installing, updating, and publishing Linux apps into a single keyboard-first desktop experience that feels right at home on Hyprland:
 
-- **Follows Omarchy live** — adapts automatically to your Omarchy theme accent (`~/.config/omarchy/current/theme/colors.toml`), Hyprland corner rounding (`hyprctl`), and Omarchy system language.
+- **Native Omarchy look, live** — follows your active Omarchy theme palette (`colors.toml` dark & light modes), `[controls]`/`[font]`/`[spacing]` tokens (`shell.toml` + user overrides), system `monospace` font, Hyprland corner rounding and reduced motion (`hyprctl`), and Omarchy language with flat foreground-glass controls.
 - **Native Arch first** — always ranks native Omarchy & Arch `pacman` packages above AUR, Flatpak, GitHub Releases, and cross-distro formats, and greys out options that won't install cleanly on your architecture or setup.
 - **Cross-distro to native `pacman` conversion** — converts `.AppImage`, Ubuntu/Debian `.deb`, Fedora `.rpm`, and Linux `.tar.*`/`.zip` archives into native Arch packages (`makepkg` + `pacman -U`) with automatic ELF dependency detection (`readelf -d` → `depends=()`).
 - **Zero launcher clutter** — automatically prevents duplicate `.desktop` entries, detects broken launchers with one-click **Clean Duplicates**, and offers a per-app **Force native Wayland (`--ozone-platform-hint=auto`)** toggle for crisp HiDPI rendering on Hyprland.

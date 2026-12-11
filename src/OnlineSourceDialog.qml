@@ -1,15 +1,14 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.Material
 import QtQuick.Layouts
 
 Dialog {
     id: dialog
     modal: true
     dim: true
+    padding: theme.space(18)
     width: Math.min(parent ? parent.width - 48 : 500, 500)
     closePolicy: Popup.CloseOnEscape
-    Material.roundedScale: theme.radius
 
     property string targetId: ""
     property string appName: ""
@@ -27,142 +26,77 @@ Dialog {
                            || app.url
                            || ""
         open()
-        sourceField.forceActiveFocus()
+        sourceField.forceInputFocus()
         sourceField.selectAll()
+    }
+
+    Overlay.modal: Rectangle {
+        color: theme.scrim
     }
 
     background: Rectangle {
         radius: theme.radius
-        color: "#16161c"
-        border.color: "#2e2e3b"
-        border.width: 1
+        color: theme.background
+        border.color: theme.popupBorder
+        border.width: Math.max(1, theme.normalBorderWidth)
     }
 
     contentItem: ColumnLayout {
-        spacing: 12
+        spacing: theme.space(12)
 
-        Label {
+        Text {
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: qsTr("Online Update Source for %1").arg(dialog.appName)
-            color: "#f4f4f8"
-            font.pixelSize: 16
-            font.weight: Font.DemiBold
+            color: theme.foreground
+            font.family: theme.fontFamily
+            font.pixelSize: theme.fontTitle
+            font.bold: true
             wrapMode: Text.Wrap
         }
 
-        Label {
+        Text {
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: qsTr("Enter a source to check for newer releases:\n• Download page, latest-linux.yml feed, or direct file URL (https://…)\n• GitHub repository (owner/repo or https://github.com/owner/repo)\n• Arch AUR package (aur:package-name)\n• Leave blank to reset and auto-detect online sources")
-            color: "#a4a4b8"
-            font.pixelSize: 12
+            color: theme.textDim
+            font.family: theme.fontFamily
+            font.pixelSize: theme.fontBodySmall
             wrapMode: Text.Wrap
             lineHeight: 1.35
         }
 
-        Rectangle {
+        OmTextField {
+            id: sourceField
             Layout.fillWidth: true
-            Layout.preferredHeight: 40
-            radius: theme.radius
-            color: "#0e0e10"
-            border.color: sourceField.activeFocus ? theme.accent : "#2c2c37"
-            border.width: 1
-
-            MouseArea {
-                anchors.fill: parent
-                cursorShape: Qt.IBeamCursor
-                onClicked: sourceField.forceActiveFocus()
-            }
-
-            Item {
-                anchors.fill: parent
-                anchors.leftMargin: 12
-                anchors.rightMargin: 12
-                clip: true
-
-                Text {
-                    anchors.fill: parent
-                    verticalAlignment: Text.AlignVCenter
-                    visible: sourceField.text.length === 0
-                    text: qsTr("https://…, owner/repo, or aur:package")
-                    color: "#6e6e80"
-                    font.pixelSize: 13
-                    elide: Text.ElideRight
-                }
-
-                TextInput {
-                    id: sourceField
-                    anchors.fill: parent
-                    verticalAlignment: TextInput.AlignVCenter
-                    color: "#f4f4f8"
-                    selectionColor: theme.accent
-                    selectedTextColor: theme.accentForeground
-                    font.pixelSize: 13
-                    selectByMouse: true
-                    onAccepted: {
-                        const id = dialog.targetId
-                        const val = text
-                        dialog.close()
-                        dialog.submitted(id, val)
-                    }
-                }
+            Layout.preferredHeight: theme.space(36)
+            placeholderText: qsTr("https://…, owner/repo, or aur:package")
+            onAccepted: {
+                const id = dialog.targetId
+                const val = text
+                dialog.close()
+                dialog.submitted(id, val)
             }
         }
 
         RowLayout {
             Layout.fillWidth: true
-            Layout.topMargin: 4
-            spacing: 10
+            Layout.topMargin: theme.space(4)
+            spacing: theme.space(8)
 
             Item { Layout.fillWidth: true }
 
-            Rectangle {
-                implicitWidth: cancelLbl.implicitWidth + 24
-                implicitHeight: 34
-                radius: theme.radius
-                color: cancelMouse.containsMouse ? "#262632" : "#1e1e27"
-                border.color: "#30303e"
-                border.width: 1
-
-                Label {
-                    id: cancelLbl
-                    anchors.centerIn: parent
-                    text: qsTr("Cancel")
-                    color: "#d0d0de"
-                    font.pixelSize: 13
-                }
-
-                MouseArea {
-                    id: cancelMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: dialog.close()
-                }
+            OmButton {
+                compact: true
+                text: qsTr("Cancel")
+                onClicked: dialog.close()
             }
 
-            Rectangle {
-                implicitWidth: saveLbl.implicitWidth + 24
-                implicitHeight: 34
-                radius: theme.radius
-                color: theme.accent
-                opacity: saveMouse.containsMouse ? 0.9 : 1.0
-
-                Label {
-                    id: saveLbl
-                    anchors.centerIn: parent
-                    text: qsTr("Save & Check")
-                    color: theme.accentForeground
-                    font.pixelSize: 13
-                    font.weight: Font.DemiBold
-                }
-
-                MouseArea {
-                    id: saveMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: sourceField.accepted()
-                }
+            OmButton {
+                primary: true
+                compact: true
+                text: qsTr("Save & Check")
+                onClicked: sourceField.accepted()
             }
         }
     }

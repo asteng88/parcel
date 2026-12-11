@@ -1,6 +1,7 @@
 // Parcel — search, install, update, and remove apps on Omarchy.
 
 #include <QFileInfo>
+#include <QFont>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QMetaObject>
@@ -30,6 +31,8 @@ int main(int argc, char *argv[]) {
     if (cliMode) {
         qputenv("QT_QPA_PLATFORM", "offscreen");
         qputenv("QT_QPA_PLATFORMTHEME", "");
+    } else if (qEnvironmentVariableIsEmpty("QT_QUICK_CONTROLS_STYLE")) {
+        qputenv("QT_QUICK_CONTROLS_STYLE", "Basic");
     }
 
     QGuiApplication app(argc, argv);
@@ -44,7 +47,7 @@ int main(int argc, char *argv[]) {
     app.setDesktopFileName("parcel");
     app.setWindowIcon(QIcon(QStringLiteral(":/parcel.png")));
 
-    QQuickStyle::setStyle("Material");
+    QQuickStyle::setStyle("Basic");
 
     // Installed before anything is translated, and every qsTr() binding is
     // re-evaluated when the Omarchy language changes.
@@ -52,6 +55,14 @@ int main(int argc, char *argv[]) {
     app.installTranslator(&translator);
 
     Theme theme;
+    auto applyAppFont = [&app, &theme]() {
+        QFont f(theme.fontFamily());
+        f.setPixelSize(theme.fontBody());
+        app.setFont(f);
+    };
+    applyAppFont();
+    QObject::connect(&theme, &Theme::changed, &app, applyAppFont);
+
     Backend backend;
 
     QQmlApplicationEngine engine;

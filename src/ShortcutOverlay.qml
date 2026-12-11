@@ -1,11 +1,9 @@
 import QtQuick
-import QtQuick.Controls
-import QtQuick.Controls.Material
 import QtQuick.Layouts
 
 Rectangle {
     id: overlay
-    color: Qt.rgba(0.03, 0.03, 0.05, 0.84)
+    color: theme.scrim
 
     signal dismissed()
 
@@ -16,36 +14,51 @@ Rectangle {
 
     Rectangle {
         anchors.centerIn: parent
-        width: Math.min(parent.width - 48, 500)
-        implicitHeight: sheetCol.implicitHeight + 40
+        width: Math.min(parent.width - 48, 540)
+        height: sheetCol.implicitHeight + theme.space(36)
         radius: theme.radius
-        color: "#16161c"
-        border.color: "#2c2c38"
-        border.width: 1
+        color: theme.background
+        border.color: theme.popupBorder
+        border.width: Math.max(1, theme.normalBorderWidth)
 
         MouseArea { anchors.fill: parent }
 
-        ColumnLayout {
+        Column {
             id: sheetCol
-            anchors.fill: parent
-            anchors.margins: 20
-            spacing: 14
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: theme.space(18)
+            spacing: theme.space(10)
 
-            RowLayout {
-                Layout.fillWidth: true
-                Label {
+            Item {
+                width: parent.width
+                height: Math.max(titleLbl.implicitHeight, escCap.implicitHeight)
+
+                Text {
+                    id: titleLbl
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
                     text: qsTr("Keyboard Shortcuts")
-                    color: "#f4f4f8"
-                    font.pixelSize: 17
-                    font.weight: Font.DemiBold
+                    color: theme.foreground
+                    font.family: theme.fontFamily
+                    font.pixelSize: theme.fontHeading
+                    font.bold: true
                 }
-                Item { Layout.fillWidth: true }
-                Label {
-                    text: "Esc"
-                    color: "#808092"
-                    font.pixelSize: 12
-                    font.family: "monospace"
+
+                OmKeycap {
+                    id: escCap
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    keyText: "Esc"
                 }
+            }
+
+            Rectangle {
+                width: parent.width
+                height: 1
+                color: theme.track
             }
 
             Repeater {
@@ -64,34 +77,31 @@ Rectangle {
                     { key: "Q", desc: qsTr("Quit Parcel") }
                 ]
 
-                delegate: RowLayout {
+                delegate: Item {
                     required property var modelData
-                    Layout.fillWidth: true
-                    spacing: 12
+                    width: sheetCol.width
+                    height: Math.max(keyCap.height, descLbl.implicitHeight)
 
-                    Rectangle {
-                        implicitWidth: Math.max(76, keyLbl.implicitWidth + 16)
-                        implicitHeight: 24
-                        radius: Math.min(4, theme.radius)
-                        color: "#22222c"
-                        border.color: "#323240"
-                        border.width: 1
-                        Label {
-                            id: keyLbl
-                            anchors.centerIn: parent
-                            text: modelData.key
-                            color: theme.accent
-                            font.pixelSize: 11
-                            font.family: "monospace"
-                            font.weight: Font.Bold
-                        }
+                    OmKeycap {
+                        id: keyCap
+                        anchors.left: parent.left
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: theme.space(92)
+                        height: theme.space(22)
+                        keyText: modelData.key
                     }
 
-                    Label {
-                        Layout.fillWidth: true
+                    Text {
+                        id: descLbl
+                        anchors.left: keyCap.right
+                        anchors.right: parent.right
+                        anchors.leftMargin: theme.space(12)
+                        anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText
                         text: modelData.desc
-                        color: "#d4d4e0"
-                        font.pixelSize: 13
+                        color: theme.foreground
+                        font.family: theme.fontFamily
+                        font.pixelSize: theme.fontBody
                         wrapMode: Text.Wrap
                     }
                 }
