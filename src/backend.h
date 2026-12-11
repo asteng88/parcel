@@ -48,6 +48,12 @@ class Backend : public QObject {
     Q_PROPERTY(QString activityLog READ activityLog NOTIFY activityLogChanged)
     Q_PROPERTY(bool authPromptPending READ authPromptPending NOTIFY authPromptChanged)
     Q_PROPERTY(QString authPromptMessage READ authPromptMessage NOTIFY authPromptChanged)
+    Q_PROPERTY(bool authFingerprintActive READ authFingerprintActive NOTIFY authPromptChanged)
+    Q_PROPERTY(bool authPasswordRequired READ authPasswordRequired NOTIFY authPromptChanged)
+    Q_PROPERTY(bool authPasswordQueued READ authPasswordQueued NOTIFY authPromptChanged)
+    Q_PROPERTY(QString authFingerprintMessage READ authFingerprintMessage NOTIFY authPromptChanged)
+    Q_PROPERTY(QString authPromptError READ authPromptError NOTIFY authPromptChanged)
+    Q_PROPERTY(int authPromptAttempt READ authPromptAttempt NOTIFY authPromptChanged)
     Q_PROPERTY(bool aurCleanBuild READ aurCleanBuild WRITE setAurCleanBuild NOTIFY aurOptionsChanged)
     Q_PROPERTY(bool aurSkipDiff READ aurSkipDiff WRITE setAurSkipDiff NOTIFY aurOptionsChanged)
     Q_PROPERTY(bool aurSkipEdit READ aurSkipEdit WRITE setAurSkipEdit NOTIFY aurOptionsChanged)
@@ -101,6 +107,12 @@ public:
     QString activityLog() const { return m_activityLog; }
     bool authPromptPending() const { return m_authPromptPending; }
     QString authPromptMessage() const { return m_authPromptMessage; }
+    bool authFingerprintActive() const { return m_authFingerprintActive; }
+    bool authPasswordRequired() const { return m_authPasswordRequired; }
+    bool authPasswordQueued() const { return m_authPasswordQueued; }
+    QString authFingerprintMessage() const { return m_authFingerprintMessage; }
+    QString authPromptError() const { return m_authPromptError; }
+    int authPromptAttempt() const { return m_authPromptAttempt; }
     bool aurCleanBuild() const { return m_aurCleanBuild; }
     bool aurSkipDiff() const { return m_aurSkipDiff; }
     bool aurSkipEdit() const { return m_aurSkipEdit; }
@@ -243,6 +255,13 @@ signals:
     void updateCheckFinished();
     void operationFinished(bool ok);
 
+private slots:
+    void onFprintVerifyFingerSelected(const QString &finger);
+    void onFprintVerifyStatus(const QString &result, bool done);
+    void onFprintPropertiesChanged(const QString &interfaceName,
+                                   const QVariantMap &changedProperties,
+                                   const QStringList &invalidatedProperties);
+
 private:
     struct PendingOp {
         enum Type { Install, Update, Uninstall, Maintenance } type = Install;
@@ -325,6 +344,14 @@ private:
     void enqueueOperation(const PendingOp &op);
     void startNextOperation();
     bool hasPasswordlessSudo() const;
+    void setupAuthSignals();
+    bool ensureInteractiveAskpass();
+    QString currentOpAuthAction() const;
+    void openLiveFingerprintPrompt(const QString &fingerHint, const QString &errorNote = {});
+    void openLivePasswordPrompt(const QString &sudoPrompt, const QString &errorNote = {});
+    void handleAuthPromptEvent(const AuthPromptEvent &ev);
+    void dismissLiveAuthPrompt();
+    void resetAuthPromptState();
     void executeOperation(const PendingOp &op);
     void executePacmanOrYay(const PendingOp &op);
     void executeFlatpakOperation(const PendingOp &op);
@@ -393,6 +420,15 @@ private:
 
     bool m_authPromptPending = false;
     QString m_authPromptMessage;
+    bool m_authFingerprintActive = false;
+    bool m_authPasswordRequired = false;
+    bool m_authPasswordQueued = false;
+    QString m_authFingerprintMessage;
+    QString m_authPromptError;
+    int m_authPromptAttempt = 0;
+    bool m_authPasswordRetryFlag = false;
+    bool m_activeProcessNeedsAuth = false;
+    QString m_lastPartialAuthLine;
 
     QQueue<PendingOp> m_opQueue;
     PendingOp m_currentOp;

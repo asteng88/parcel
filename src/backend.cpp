@@ -2,6 +2,7 @@
 
 #include <QClipboard>
 #include <QCoreApplication>
+#include <QDBusConnection>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
@@ -144,6 +145,8 @@ Backend::Backend(const QString &dataDir, bool autoReconcile, QObject *parent, co
 
     if (autoReconcile)
         reconcileSystemState();
+
+    setupAuthSignals();
 
     connect(&m_downloadsWatcher, &QFileSystemWatcher::directoryChanged, this, [this]() {
         refreshDownloads();
@@ -467,10 +470,23 @@ void Backend::consumeProcessOutput(const QString &chunk, bool isAur) {
         const int splitAt = (nl < 0) ? cr : (cr < 0 ? nl : std::min(nl, cr));
         const QString line = m_processLineBuffer.left(splitAt);
         m_processLineBuffer.remove(0, splitAt + 1);
+        m_lastPartialAuthLine.clear();
+
+        if (m_activeProcessNeedsAuth) {
+            const AuthPromptEvent authEv = Parsers::parseAuthPromptLine(line);
+            if (authEv.kind != AuthPromptEvent::None) {
+                handleAuthPromptEvent(authEv);
+                continue;
+            }
+        }
 
         const auto update = Parsers::parseOperationProgress(line, isAur, m_busyProgress);
         if (!update.matched)
             continue;
+        if (m_authFingerprintActive && !m_authPasswordRequired && !m_askpass.hasPendingRequest()) {
+            m_askpass.clearQueuedPassword();
+            dismissLiveAuthPrompt();
+        }
         if (update.progress >= 0.0) {
             const double clamped = std::clamp(update.progress, 0.0, 0.99);
             const double next = (m_busyProgress < 0.0) ? clamped : std::max(m_busyProgress, clamped);
@@ -482,6 +498,16 @@ void Backend::consumeProcessOutput(const QString &chunk, bool isAur) {
         if (!update.detail.isEmpty() && update.detail != m_busyDetail) {
             m_busyDetail = update.detail;
             changed = true;
+        }
+    }
+    if (m_activeProcessNeedsAuth && !m_processLineBuffer.isEmpty()) {
+        const QString trimmedPartial = m_processLineBuffer.trimmed();
+        if (!trimmedPartial.isEmpty() && trimmedPartial != m_lastPartialAuthLine) {
+            const AuthPromptEvent partialEv = Parsers::parseAuthPromptLine(trimmedPartial);
+            if (partialEv.kind != AuthPromptEvent::None) {
+                m_lastPartialAuthLine = trimmedPartial;
+                handleAuthPromptEvent(partialEv);
+            }
         }
     }
     if (m_processLineBuffer.size() > 4096)
@@ -2361,6 +2387,7 @@ void Backend::updateApp(const QString &id) {
 
     op.needsSudo = (op.source == "repo" || op.source == "aur" ||
                     op.installMode == "archive_pkg" || op.installMode == "deb_pkg" ||
+                    op.installMode == "rpm_pkg" || op.installMode == "appimage_pkg" ||
                     op.installMode == "flatpak_system");
     enqueueOperation(op);
 }
@@ -3382,9 +3409,266 @@ bool Backend::hasPasswordlessSudo() const {
     return probe.waitForFinished(1500) && probe.exitStatus() == QProcess::NormalExit && probe.exitCode() == 0;
 }
 
+void Backend::setupAuthSignals() {
+    connect(&m_askpass, &AskpassServer::passwordRequested, this, [this](const QString &prompt) {
+        if (!m_hasCurrentOp)
+            return;
+        QString errNote = m_authPromptError;
+        if (m_authPasswordRetryFlag) {
+            errNote = tr("Incorrect password. Please try again.");
+            m_authPasswordRetryFlag = false;
+        }
+        openLivePasswordPrompt(prompt, errNote);
+    });
+
+    connect(&m_askpass, &AskpassServer::passwordDelivered, this, [this]() {
+        dismissLiveAuthPrompt();
+    });
+
+    connect(&m_askpass, &AskpassServer::pendingRequestsCleared, this, [this]() {
+        if (m_authPromptPending && m_authPasswordRequired && !m_authFingerprintActive)
+            dismissLiveAuthPrompt();
+    });
+
+    QDBusConnection sysBus = QDBusConnection::systemBus();
+    if (sysBus.isConnected()) {
+        sysBus.connect(QStringLiteral("net.reactivated.Fprint"),
+                       QString(),
+                       QStringLiteral("net.reactivated.Fprint.Device"),
+                       QStringLiteral("VerifyFingerSelected"),
+                       this,
+                       SLOT(onFprintVerifyFingerSelected(QString)));
+        sysBus.connect(QStringLiteral("net.reactivated.Fprint"),
+                       QString(),
+                       QStringLiteral("net.reactivated.Fprint.Device"),
+                       QStringLiteral("VerifyStatus"),
+                       this,
+                       SLOT(onFprintVerifyStatus(QString,bool)));
+        sysBus.connect(QStringLiteral("net.reactivated.Fprint"),
+                       QString(),
+                       QStringLiteral("org.freedesktop.DBus.Properties"),
+                       QStringLiteral("PropertiesChanged"),
+                       this,
+                       SLOT(onFprintPropertiesChanged(QString,QVariantMap,QStringList)));
+    }
+}
+
+bool Backend::ensureInteractiveAskpass() {
+    if (m_askpass.isActive() && m_askpass.isInteractive())
+        return true;
+    QString err;
+    if (!m_askpass.startInteractive(&err)) {
+        appendLog("Warning: could not start interactive authentication helper: " + err + "\n");
+        return false;
+    }
+    return true;
+}
+
+QString Backend::currentOpAuthAction() const {
+    if (!m_hasCurrentOp)
+        return tr("continue");
+    return m_currentOp.type == PendingOp::Uninstall
+               ? tr("uninstall %1").arg(m_currentOp.displayName)
+               : m_currentOp.type == PendingOp::Maintenance
+                     ? m_currentOp.displayName.toLower()
+                     : m_currentOp.type == PendingOp::Update
+                           ? tr("update %1").arg(m_currentOp.displayName)
+                           : tr("install %1").arg(m_currentOp.displayName);
+}
+
+void Backend::openLiveFingerprintPrompt(const QString &fingerHint, const QString &errorNote) {
+    const bool wasPending = m_authPromptPending;
+    m_authPromptPending = true;
+    m_authFingerprintActive = true;
+    m_authPasswordRequired = m_askpass.hasPendingRequest();
+    m_authPasswordQueued = m_askpass.hasQueuedPassword();
+    m_authPromptMessage = tr("Authenticate to %1.").arg(currentOpAuthAction());
+    if (!fingerHint.isEmpty())
+        m_authFingerprintMessage = fingerHint;
+    else if (m_authFingerprintMessage.isEmpty())
+        m_authFingerprintMessage = tr("Place your finger on the fingerprint reader");
+    if (!errorNote.isEmpty())
+        m_authPromptError = errorNote;
+    else if (!wasPending)
+        m_authPromptError.clear();
+    if (!wasPending)
+        ++m_authPromptAttempt;
+    emit authPromptChanged();
+}
+
+void Backend::openLivePasswordPrompt(const QString &sudoPrompt, const QString &errorNote) {
+    Q_UNUSED(sudoPrompt);
+    const bool wasPending = m_authPromptPending;
+    m_authPromptPending = true;
+    m_authFingerprintActive = false;
+    m_authPasswordRequired = true;
+    m_authPasswordQueued = false;
+    m_authFingerprintMessage.clear();
+    m_authPromptMessage = tr("Administrator password required to %1.").arg(currentOpAuthAction());
+    if (!errorNote.isEmpty())
+        m_authPromptError = errorNote;
+    else if (!wasPending)
+        m_authPromptError.clear();
+    ++m_authPromptAttempt;
+    emit authPromptChanged();
+}
+
+void Backend::handleAuthPromptEvent(const AuthPromptEvent &ev) {
+    if (!m_hasCurrentOp || !m_activeProcessNeedsAuth)
+        return;
+
+    switch (ev.kind) {
+    case AuthPromptEvent::None:
+        return;
+    case AuthPromptEvent::FingerprintPrompt:
+        openLiveFingerprintPrompt(ev.message);
+        return;
+    case AuthPromptEvent::FingerprintRetry:
+        openLiveFingerprintPrompt(m_authFingerprintMessage.isEmpty()
+                                      ? tr("Place your finger on the fingerprint reader")
+                                      : m_authFingerprintMessage,
+                                  tr("Fingerprint did not match — try again or enter password."));
+        return;
+    case AuthPromptEvent::FingerprintTimeout:
+        m_authFingerprintActive = false;
+        m_authFingerprintMessage.clear();
+        if (!m_authPasswordQueued) {
+            m_authPromptError = tr("Fingerprint check timed out — enter your administrator password.");
+            m_authPromptPending = true;
+            m_authPasswordRequired = true;
+            m_authPromptMessage = tr("Administrator password required to %1.").arg(currentOpAuthAction());
+            ++m_authPromptAttempt;
+        } else {
+            m_authPromptError.clear();
+        }
+        emit authPromptChanged();
+        return;
+    case AuthPromptEvent::PasswordRetry:
+        m_authPasswordRetryFlag = true;
+        m_askpass.clearQueuedPassword();
+        m_authPasswordQueued = false;
+        m_authPromptError = tr("Incorrect password. Please try again.");
+        emit authPromptChanged();
+        return;
+    case AuthPromptEvent::PasswordPrompt:
+        if (!m_authPromptPending && !m_authPasswordQueued)
+            openLivePasswordPrompt(ev.message);
+        return;
+    }
+}
+
+void Backend::dismissLiveAuthPrompt() {
+    if (!m_authPromptPending && !m_authFingerprintActive && !m_authPasswordRequired && !m_authPasswordQueued &&
+        m_authPromptError.isEmpty() && m_authFingerprintMessage.isEmpty()) {
+        return;
+    }
+    resetAuthPromptState();
+}
+
+void Backend::resetAuthPromptState() {
+    const bool hadState = m_authPromptPending || !m_authPromptMessage.isEmpty() || m_authFingerprintActive ||
+                          m_authPasswordRequired || m_authPasswordQueued || !m_authFingerprintMessage.isEmpty() ||
+                          !m_authPromptError.isEmpty();
+    m_authPromptPending = false;
+    m_authPromptMessage.clear();
+    m_authFingerprintActive = false;
+    m_authPasswordRequired = false;
+    m_authPasswordQueued = false;
+    m_authFingerprintMessage.clear();
+    m_authPromptError.clear();
+    m_authPasswordRetryFlag = false;
+    if (hadState)
+        emit authPromptChanged();
+}
+
+void Backend::onFprintVerifyFingerSelected(const QString &finger) {
+    if (!m_hasCurrentOp || !m_activeProcess || !m_activeProcessNeedsAuth)
+        return;
+    openLiveFingerprintPrompt(Parsers::formatFingerPrompt(finger));
+}
+
+void Backend::onFprintPropertiesChanged(const QString &interfaceName,
+                                        const QVariantMap &changedProperties,
+                                        const QStringList &invalidatedProperties) {
+    Q_UNUSED(invalidatedProperties);
+    if (!m_hasCurrentOp || !m_activeProcess || !m_activeProcessNeedsAuth)
+        return;
+    if (interfaceName != QLatin1String("net.reactivated.Fprint.Device"))
+        return;
+    if (!changedProperties.contains(QStringLiteral("finger-needed")))
+        return;
+    if (changedProperties.value(QStringLiteral("finger-needed")).toBool()) {
+        if (!m_authFingerprintActive)
+            openLiveFingerprintPrompt(m_authFingerprintMessage);
+    }
+}
+
+void Backend::onFprintVerifyStatus(const QString &result, bool done) {
+    if (!m_hasCurrentOp || !m_activeProcess || !m_activeProcessNeedsAuth)
+        return;
+
+    if (result == QLatin1String("verify-match")) {
+        m_askpass.clearQueuedPassword();
+        dismissLiveAuthPrompt();
+        setBusy(true, m_busyAction, m_busyProgress, tr("Authenticated via fingerprint"));
+        return;
+    }
+
+    if (result == QLatin1String("verify-no-match")) {
+        if (!done) {
+            openLiveFingerprintPrompt(m_authFingerprintMessage,
+                                      tr("Fingerprint did not match — try again or enter password."));
+        } else {
+            m_authFingerprintActive = false;
+            m_authFingerprintMessage.clear();
+            if (!m_askpass.hasQueuedPassword()) {
+                m_authPromptError = tr("Fingerprint did not match — enter your administrator password.");
+                m_authPromptPending = true;
+                m_authPasswordRequired = true;
+                m_authPromptMessage = tr("Administrator password required to %1.").arg(currentOpAuthAction());
+                ++m_authPromptAttempt;
+            } else {
+                m_authPromptError.clear();
+            }
+            emit authPromptChanged();
+        }
+        return;
+    }
+
+    if (result == QLatin1String("verify-retry-scan") ||
+        result == QLatin1String("verify-swipe-too-short") ||
+        result == QLatin1String("verify-finger-not-centered") ||
+        result == QLatin1String("verify-remove-and-retry")) {
+        const QString hint = (result == QLatin1String("verify-finger-not-centered"))
+                                 ? tr("Center your finger on the reader and try again.")
+                                 : (result == QLatin1String("verify-remove-and-retry"))
+                                       ? tr("Lift your finger and touch the reader again.")
+                                       : tr("Could not read fingerprint — try again or enter password.");
+        openLiveFingerprintPrompt(m_authFingerprintMessage, hint);
+        return;
+    }
+
+    if (result == QLatin1String("verify-disconnected") || result == QLatin1String("verify-unknown-error")) {
+        m_authFingerprintActive = false;
+        m_authFingerprintMessage.clear();
+        if (!m_askpass.hasQueuedPassword()) {
+            m_authPromptError = tr("Fingerprint sensor unavailable — enter your administrator password.");
+            m_authPromptPending = true;
+            m_authPasswordRequired = true;
+            m_authPromptMessage = tr("Administrator password required to %1.").arg(currentOpAuthAction());
+            ++m_authPromptAttempt;
+        } else {
+            m_authPromptError.clear();
+        }
+        emit authPromptChanged();
+    }
+}
+
 void Backend::startNextOperation() {
     if (m_opQueue.isEmpty()) {
         m_hasCurrentOp = false;
+        m_activeProcessNeedsAuth = false;
+        resetAuthPromptState();
         m_askpass.stop();
         setBusy(false);
         return;
@@ -3393,35 +3677,37 @@ void Backend::startNextOperation() {
     m_currentOp = m_opQueue.dequeue();
     m_hasCurrentOp = true;
 
-    if (m_currentOp.needsSudo && !m_askpass.isActive() && !hasPasswordlessSudo()) {
-        const QString action = m_currentOp.type == PendingOp::Uninstall
-                                   ? tr("uninstall %1").arg(m_currentOp.displayName)
-                                   : m_currentOp.type == PendingOp::Maintenance
-                                         ? m_currentOp.displayName.toLower()
-                                         : m_currentOp.type == PendingOp::Update
-                                               ? tr("update %1").arg(m_currentOp.displayName)
-                                               : tr("install %1").arg(m_currentOp.displayName);
-        m_authPromptPending = true;
-        m_authPromptMessage = tr("Administrator password required to %1.").arg(action);
-        emit authPromptChanged();
-        return;
-    }
-
+    // Privileged commands use interactive on-demand authentication (SUDO_ASKPASS
+    // + fprintd D-Bus + PAM output detection) so the system can prompt for
+    // fingerprint or password whenever needed (including any second prompt).
     executeOperation(m_currentOp);
 }
 
 void Backend::submitAuthPassword(const QString &password) {
     if (!m_authPromptPending)
         return;
-    m_authPromptPending = false;
-    m_authPromptMessage.clear();
-    emit authPromptChanged();
 
     if (password.isEmpty()) {
         cancelAuthPrompt();
         return;
     }
 
+    if (m_askpass.isActive() && m_askpass.isInteractive()) {
+        m_authPromptError.clear();
+        m_authPasswordRetryFlag = false;
+        if (m_askpass.submitPassword(password)) {
+            // Delivered immediately to a waiting SUDO_ASKPASS client;
+            // passwordDelivered() already closed the prompt.
+            return;
+        }
+        // SUDO_ASKPASS has not connected yet because PAM is still waiting on
+        // pam_fprintd; keep the password queued one-shot for automatic handoff.
+        m_authPasswordQueued = true;
+        emit authPromptChanged();
+        return;
+    }
+
+    resetAuthPromptState();
     QString err;
     if (!m_askpass.start(password, &err)) {
         setError(tr("Could not start authentication helper: %1").arg(err));
@@ -3435,12 +3721,17 @@ void Backend::submitAuthPassword(const QString &password) {
 }
 
 void Backend::cancelAuthPrompt() {
-    m_authPromptPending = false;
-    m_authPromptMessage.clear();
-    emit authPromptChanged();
+    resetAuthPromptState();
+    m_askpass.cancelPendingRequests();
+    if (m_activeProcess || m_activeReply || m_hasCurrentOp) {
+        cancelOperation();
+        setStatus(tr("Authentication cancelled"));
+        return;
+    }
     m_opQueue.clear();
     m_processLineBuffer.clear();
     m_hasCurrentOp = false;
+    m_activeProcessNeedsAuth = false;
     m_askpass.stop();
     setBusy(false);
     setStatus(tr("Authentication cancelled"));
@@ -3502,7 +3793,7 @@ void Backend::executePacmanOrYay(const PendingOp &op) {
     QStringList args;
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
 
-    const bool useAskpass = m_askpass.isActive();
+    const bool useAskpass = ensureInteractiveAskpass();
     if (useAskpass) {
         env.insert("SUDO_ASKPASS", QCoreApplication::applicationFilePath());
         env.insert("PARCEL_ASKPASS_SOCKET", m_askpass.socketPath());
@@ -3587,11 +3878,13 @@ void Backend::executePacmanOrYay(const PendingOp &op) {
     }
 
     m_processLineBuffer.clear();
+    m_lastPartialAuthLine.clear();
+    m_activeProcessNeedsAuth = true;
     const bool isAur = (op.source == "aur" && op.type != PendingOp::Uninstall);
 
     m_activeProcess = new QProcess(this);
     m_activeProcess->setChildProcessModifier([]() {
-        ::setpgid(0, 0);
+        ::setsid();
     });
     m_activeProcess->setStandardInputFile(QProcess::nullDevice());
     m_activeProcess->setProcessChannelMode(QProcess::MergedChannels);
@@ -3608,7 +3901,10 @@ void Backend::executePacmanOrYay(const PendingOp &op) {
             m_activeProcess->deleteLater();
             m_activeProcess = nullptr;
         }
+        m_activeProcessNeedsAuth = false;
+        m_lastPartialAuthLine.clear();
         m_processLineBuffer.clear();
+        dismissLiveAuthPrompt();
 
         if (status != QProcess::NormalExit || code != 0) {
             m_askpass.stop();
@@ -3729,6 +4025,9 @@ void Backend::executePacmanOrYay(const PendingOp &op) {
                 m_activeProcess->deleteLater();
                 m_activeProcess = nullptr;
             }
+            m_activeProcessNeedsAuth = false;
+            m_lastPartialAuthLine.clear();
+            dismissLiveAuthPrompt();
             completeCurrentOperation(false, tr("Could not start package installer for %1").arg(op.displayName));
         }
     });
@@ -3744,7 +4043,7 @@ void Backend::executeFlatpakOperation(const PendingOp &op) {
     const QString remote = op.repository.isEmpty() ? QStringLiteral("flathub") : op.repository;
 
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    const bool useAskpass = m_askpass.isActive();
+    const bool useAskpass = ensureInteractiveAskpass();
     if (useAskpass) {
         env.insert("SUDO_ASKPASS", QCoreApplication::applicationFilePath());
         env.insert("PARCEL_ASKPASS_SOCKET", m_askpass.socketPath());
@@ -3777,9 +4076,12 @@ void Backend::executeFlatpakOperation(const PendingOp &op) {
         }
     }
 
+    const bool needsPriv = systemScope || (!flatpakAvailable() && op.type != PendingOp::Uninstall && op.type != PendingOp::Update);
     m_processLineBuffer.clear();
+    m_lastPartialAuthLine.clear();
+    m_activeProcessNeedsAuth = needsPriv;
     m_activeProcess = new QProcess(this);
-    m_activeProcess->setChildProcessModifier([]() { ::setpgid(0, 0); });
+    m_activeProcess->setChildProcessModifier([]() { ::setsid(); });
     m_activeProcess->setStandardInputFile(QProcess::nullDevice());
     m_activeProcess->setProcessChannelMode(QProcess::MergedChannels);
     m_activeProcess->setProcessEnvironment(env);
@@ -3795,6 +4097,10 @@ void Backend::executeFlatpakOperation(const PendingOp &op) {
             m_activeProcess->deleteLater();
             m_activeProcess = nullptr;
         }
+        m_activeProcessNeedsAuth = false;
+        m_lastPartialAuthLine.clear();
+        m_processLineBuffer.clear();
+        dismissLiveAuthPrompt();
         if (status != QProcess::NormalExit || code != 0) {
             m_askpass.stop();
             completeCurrentOperation(false, tr("Flatpak command failed for %1 (exit %2). Check Activity Log.")
@@ -4046,12 +4352,6 @@ void Backend::dispatchDownloadedOrLocalFile(const PendingOp &op, const QString &
     } else if (nextOp.kind == "pkg") {
         nextOp.source = "local-pkg";
         nextOp.needsSudo = true;
-        if (!m_askpass.isActive() && !hasPasswordlessSudo()) {
-            m_opQueue.prepend(nextOp);
-            m_hasCurrentOp = false;
-            startNextOperation();
-            return;
-        }
         executePacmanOrYay(nextOp);
     } else if (nextOp.kind == "archive") {
         executeLocalArchiveInstall(nextOp);
@@ -4444,9 +4744,18 @@ void Backend::executeShellScriptInstall(const PendingOp &op) {
     }
     QFile::setPermissions(fi.absoluteFilePath(), QFile::permissions(fi.absoluteFilePath()) | QFile::ExeOwner);
 
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    if (ensureInteractiveAskpass()) {
+        env.insert("SUDO_ASKPASS", QCoreApplication::applicationFilePath());
+        env.insert("PARCEL_ASKPASS_SOCKET", m_askpass.socketPath());
+    }
+
     m_processLineBuffer.clear();
+    m_lastPartialAuthLine.clear();
+    m_activeProcessNeedsAuth = true;
     m_activeProcess = new QProcess(this);
-    m_activeProcess->setChildProcessModifier([]() { ::setpgid(0, 0); });
+    m_activeProcess->setProcessEnvironment(env);
+    m_activeProcess->setChildProcessModifier([]() { ::setsid(); });
     m_activeProcess->setStandardInputFile(QProcess::nullDevice());
     m_activeProcess->setProcessChannelMode(QProcess::MergedChannels);
 
@@ -4461,6 +4770,10 @@ void Backend::executeShellScriptInstall(const PendingOp &op) {
             m_activeProcess->deleteLater();
             m_activeProcess = nullptr;
         }
+        m_activeProcessNeedsAuth = false;
+        m_lastPartialAuthLine.clear();
+        m_processLineBuffer.clear();
+        dismissLiveAuthPrompt();
         if (status != QProcess::NormalExit || code != 0) {
             completeCurrentOperation(false, tr("Installer script failed (exit %1). Check Activity Log.").arg(code));
             return;
@@ -4478,7 +4791,7 @@ void Backend::executeMaintenanceOperation(const PendingOp &op) {
     QString program = op.maintenanceCommand;
     QStringList args = op.maintenanceArgs;
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    const bool useAskpass = m_askpass.isActive();
+    const bool useAskpass = op.needsSudo && ensureInteractiveAskpass();
 
     if (op.needsSudo) {
         const QString sudo = QStandardPaths::findExecutable("sudo");
@@ -4498,9 +4811,11 @@ void Backend::executeMaintenanceOperation(const PendingOp &op) {
     }
 
     m_processLineBuffer.clear();
+    m_lastPartialAuthLine.clear();
+    m_activeProcessNeedsAuth = op.needsSudo;
     m_activeProcess = new QProcess(this);
     m_activeProcess->setProcessEnvironment(env);
-    m_activeProcess->setChildProcessModifier([]() { ::setpgid(0, 0); });
+    m_activeProcess->setChildProcessModifier([]() { ::setsid(); });
     m_activeProcess->setStandardInputFile(QProcess::nullDevice());
     m_activeProcess->setProcessChannelMode(QProcess::MergedChannels);
 
@@ -4515,6 +4830,10 @@ void Backend::executeMaintenanceOperation(const PendingOp &op) {
             m_activeProcess->deleteLater();
             m_activeProcess = nullptr;
         }
+        m_activeProcessNeedsAuth = false;
+        m_lastPartialAuthLine.clear();
+        m_processLineBuffer.clear();
+        dismissLiveAuthPrompt();
         refreshMaintenanceInfo();
         if (status != QProcess::NormalExit || code != 0) {
             completeCurrentOperation(false, tr("%1 failed (exit %2). Check Activity Log.").arg(op.displayName).arg(code));
@@ -5143,6 +5462,9 @@ void Backend::completeCurrentOperation(bool ok, const QString &summary) {
         setError(summary);
 
     m_hasCurrentOp = false;
+    m_activeProcessNeedsAuth = false;
+    m_lastPartialAuthLine.clear();
+    resetAuthPromptState();
     if (!ok) {
         m_opQueue.clear();
         m_askpass.stop();
@@ -5163,6 +5485,10 @@ void Backend::completeCurrentOperation(bool ok, const QString &summary) {
 
 void Backend::cancelOperation() {
     m_opQueue.clear();
+    m_activeProcessNeedsAuth = false;
+    m_lastPartialAuthLine.clear();
+    resetAuthPromptState();
+    m_askpass.cancelPendingRequests();
     if (QTimer *t = std::exchange(m_copyTimer, nullptr)) {
         t->stop();
         t->deleteLater();
@@ -5182,7 +5508,14 @@ void Backend::cancelOperation() {
             proc->kill();
             proc->waitForFinished(500);
         }
-        proc->deleteLater();
+        if (proc->state() == QProcess::NotRunning) {
+            proc->deleteLater();
+        } else {
+            // Setuid sudo cannot be signaled by an unprivileged user while PAM is
+            // finishing; detach cleanly so it self-deletes once PAM exits.
+            proc->setParent(nullptr);
+            connect(proc, &QProcess::finished, proc, &QObject::deleteLater);
+        }
     }
     if (QNetworkReply *reply = std::exchange(m_activeReply, nullptr)) {
         reply->disconnect(this);

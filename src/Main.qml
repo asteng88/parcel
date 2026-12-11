@@ -175,10 +175,19 @@ ApplicationWindow {
     Connections {
         target: backend
         function onAuthPromptChanged() {
-            if (backend.authPromptPending)
-                authDialog.openForPrompt(backend.authPromptMessage)
-            else if (authDialog.opened)
-                authDialog.close()
+            if (backend.authPromptPending) {
+                authDialog.syncPrompt(
+                    backend.authPromptMessage,
+                    backend.authFingerprintActive,
+                    backend.authFingerprintMessage,
+                    backend.authPasswordRequired,
+                    backend.authPasswordQueued,
+                    backend.authPromptError,
+                    backend.authPromptAttempt
+                )
+            } else if (authDialog.opened) {
+                authDialog.dismissFromBackend()
+            }
         }
         function onPreviousVersionPromptChanged() {
             if (backend.previousVersionPromptPending) {

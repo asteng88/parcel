@@ -17,10 +17,12 @@
 #include "translator.h"
 
 int main(int argc, char *argv[]) {
-    // When sudo spawns Parcel as SUDO_ASKPASS, return the session password from
-    // the parent Parcel instance over its private 0600 socket and exit.
-    if (qEnvironmentVariableIsSet("PARCEL_ASKPASS_SOCKET"))
-        return AskpassServer::runAskpassClient(qEnvironmentVariable("PARCEL_ASKPASS_SOCKET"));
+    // When sudo spawns Parcel as SUDO_ASKPASS, fetch the password from the
+    // parent Parcel instance over its private 0600 socket and exit.
+    if (qEnvironmentVariableIsSet("PARCEL_ASKPASS_SOCKET")) {
+        const QString prompt = argc >= 2 ? QString::fromLocal8Bit(argv[1]) : QString();
+        return AskpassServer::runAskpassClient(qEnvironmentVariable("PARCEL_ASKPASS_SOCKET"), prompt);
+    }
 
     QStringList rawArgs;
     rawArgs.reserve(argc);

@@ -1598,4 +1598,88 @@ void evaluateAndRankSearchResult(SearchResult &item,
     item.installScore = score;
 }
 
+AuthPromptEvent parseAuthPromptLine(const QString &rawLine) {
+    AuthPromptEvent ev;
+    static const QRegularExpression ansiRe(R"(\x1B\[[0-9;?]*[ -/]*[@-~])");
+    QString line = rawLine;
+    line.remove(ansiRe);
+    line = line.trimmed();
+    if (line.isEmpty())
+        return ev;
+
+    const QString lower = line.toLower();
+
+    // pam_fprintd / biometric prompt lines.
+    if ((lower.contains("place your") && lower.contains("fingerprint reader")) ||
+        (lower.contains("swipe your") && lower.contains("fingerprint")) ||
+        lower.contains("touch the fingerprint") ||
+        lower.contains("scan your finger")) {
+        ev.kind = AuthPromptEvent::FingerprintPrompt;
+        ev.message = line;
+        return ev;
+    }
+
+    // Fingerprint verification timeout or failure handing off to password.
+    if (lower.contains("verification timed out") ||
+        lower.contains("fingerprint verification failed") ||
+        lower.contains("failed to claim fingerprint") ||
+        lower.contains("no fingerprint devices")) {
+        ev.kind = AuthPromptEvent::FingerprintTimeout;
+        ev.message = line;
+        return ev;
+    }
+
+    // Fingerprint mismatch / scan retry hints.
+    if (lower.contains("failed to match fingerprint") ||
+        lower.contains("swipe was too short") ||
+        lower.contains("finger was not centered") ||
+        lower.contains("remove your finger") ||
+        lower.contains("place your finger on the reader again")) {
+        ev.kind = AuthPromptEvent::FingerprintRetry;
+        ev.message = line;
+        return ev;
+    }
+
+    // sudo wrong password retry.
+    if (lower.contains("sorry, try again") ||
+        lower.contains("incorrect password attempt") ||
+        lower.contains("authentication failure")) {
+        ev.kind = AuthPromptEvent::PasswordRetry;
+        ev.message = line;
+        return ev;
+    }
+
+    // Generic sudo/PAM password prompt fallback.
+    static const QRegularExpression sudoPromptRe(R"(^\[sudo\]\s+password\s+for\s+.+:|^(?:sudo:\s*)?password\s*:)",
+                                                 QRegularExpression::CaseInsensitiveOption);
+    if (sudoPromptRe.match(line).hasMatch()) {
+        ev.kind = AuthPromptEvent::PasswordPrompt;
+        ev.message = line;
+        return ev;
+    }
+
+    return ev;
+}
+
+QString formatFingerPrompt(const QString &fingerName) {
+    QString clean = fingerName.trimmed().toLower();
+    if (clean.isEmpty() || clean == "any")
+        return QStringLiteral("Place your finger on the fingerprint reader");
+    clean.replace('-', ' ');
+    clean.replace('_', ' ');
+    return QStringLiteral("Place your %1 on the fingerprint reader").arg(clean);
+}
+
+bool pamConfigHasFprintd(const QString &pamContents) {
+    const QStringList lines = pamContents.split('\n');
+    for (const QString &raw : lines) {
+        const QString trimmed = raw.trimmed();
+        if (trimmed.isEmpty() || trimmed.startsWith('#'))
+            continue;
+        if (trimmed.contains(QLatin1String("pam_fprintd.so")))
+            return true;
+    }
+    return false;
+}
+
 } // namespace Parsers

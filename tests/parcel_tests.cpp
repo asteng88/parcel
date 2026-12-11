@@ -1271,6 +1271,211 @@ private slots:
                  QString("\"/opt/demo/app\" %U"));
     }
 
+    void authPromptParsersRecognizeFingerprintAndPasswordPrompts() {
+        const auto fp = Parsers::parseAuthPromptLine("Place your right index finger on the fingerprint reader");
+        QCOMPARE(fp.kind, AuthPromptEvent::FingerprintPrompt);
+        QVERIFY(fp.message.contains("right index finger"));
+
+        const auto swipe = Parsers::parseAuthPromptLine("Swipe your finger across the fingerprint reader");
+        QCOMPARE(swipe.kind, AuthPromptEvent::FingerprintPrompt);
+
+        const auto retry = Parsers::parseAuthPromptLine("Failed to match fingerprint");
+        QCOMPARE(retry.kind, AuthPromptEvent::FingerprintRetry);
+
+        const auto timeout = Parsers::parseAuthPromptLine("Verification timed out");
+        QCOMPARE(timeout.kind, AuthPromptEvent::FingerprintTimeout);
+
+        const auto pwRetry = Parsers::parseAuthPromptLine("Sorry, try again.");
+        QCOMPARE(pwRetry.kind, AuthPromptEvent::PasswordRetry);
+
+        const auto pwPrompt = Parsers::parseAuthPromptLine("[sudo] password for asteng88:");
+        QCOMPARE(pwPrompt.kind, AuthPromptEvent::PasswordPrompt);
+
+        const auto normal = Parsers::parseAuthPromptLine(":: Synchronizing package databases...");
+        QCOMPARE(normal.kind, AuthPromptEvent::None);
+
+        QCOMPARE(Parsers::formatFingerPrompt("right-index-finger"),
+                 QString("Place your right index finger on the fingerprint reader"));
+        QCOMPARE(Parsers::formatFingerPrompt("any"),
+                 QString("Place your finger on the fingerprint reader"));
+
+        QVERIFY(!Parsers::pamConfigHasFprintd("# auth sufficient pam_fprintd.so\nauth include system-auth\n"));
+        QVERIFY(Parsers::pamConfigHasFprintd("auth sufficient pam_fprintd.so\nauth include system-auth\n"));
+    }
+
+    void interactiveAskpassHandlesMultiplePromptsAndQueuedPasswords() {
+        AskpassServer server;
+        QString err;
+        QVERIFY2(server.startInteractive(&err), qPrintable(err));
+        QVERIFY(server.isInteractive());
+        const QString sockPath = server.socketPath();
+
+        QStringList prompts;
+        int deliveredCount = 0;
+        connect(&server, &AskpassServer::passwordRequested, this, [&](const QString &p) {
+            prompts.append(p);
+        });
+        connect(&server, &AskpassServer::passwordDelivered, this, [&]() {
+            ++deliveredCount;
+        });
+
+        // 1. First on-demand prompt.
+        QLocalSocket c1;
+        c1.connectToServer(sockPath, QIODevice::ReadWrite);
+        QVERIFY(c1.waitForConnected(1000));
+        c1.write("[sudo] password for alice:\n");
+        c1.flush();
+        QTRY_COMPARE(prompts.size(), 1);
+        QCOMPARE(prompts.last(), QString("[sudo] password for alice:"));
+        QVERIFY(server.hasPendingRequest());
+
+        QVERIFY(server.submitPassword("first-pass"));
+        QTRY_VERIFY(c1.bytesAvailable() > 0);
+        QCOMPARE(QString::fromUtf8(c1.readAll()).trimmed(), QString("first-pass"));
+        QCOMPARE(deliveredCount, 1);
+
+        // 2. Second prompt during the same operation must re-prompt instead of silently failing.
+        QLocalSocket c2;
+        c2.connectToServer(sockPath, QIODevice::ReadWrite);
+        QVERIFY(c2.waitForConnected(1000));
+        c2.write("[sudo] password for alice (step 2):\n");
+        c2.flush();
+        QTRY_COMPARE(prompts.size(), 2);
+        QVERIFY(server.submitPassword("second-pass"));
+        QTRY_VERIFY(c2.bytesAvailable() > 0);
+        QCOMPARE(QString::fromUtf8(c2.readAll()).trimmed(), QString("second-pass"));
+        QCOMPARE(deliveredCount, 2);
+
+        // 3. Queued password (submitted while pam_fprintd is active) is delivered one-shot.
+        QVERIFY(!server.submitPassword("queued-pass"));
+        QVERIFY(server.hasQueuedPassword());
+
+        QLocalSocket c3;
+        c3.connectToServer(sockPath, QIODevice::ReadWrite);
+        QVERIFY(c3.waitForConnected(1000));
+        QTRY_VERIFY(c3.bytesAvailable() > 0);
+        QCOMPARE(QString::fromUtf8(c3.readAll()).trimmed(), QString("queued-pass"));
+        QVERIFY(!server.hasQueuedPassword());
+        QCOMPARE(deliveredCount, 3);
+
+        // 4. Cancellation disconnects pending askpass client with empty output.
+        QLocalSocket c4;
+        c4.connectToServer(sockPath, QIODevice::ReadWrite);
+        QVERIFY(c4.waitForConnected(1000));
+        c4.write("password:\n");
+        c4.flush();
+        QTRY_COMPARE(prompts.size(), 3);
+        server.cancelPendingRequests();
+        QTRY_COMPARE(c4.state(), QLocalSocket::UnconnectedState);
+        QVERIFY(c4.readAll().isEmpty());
+
+        server.stop();
+        QVERIFY(!QFile::exists(sockPath));
+    }
+
+    void backendPromptsForSecondInstallAuthFingerprintAndPassword() {
+        QTemporaryDir dir;
+        const QString binDir = dir.path() + "/bin";
+        QVERIFY(QDir().mkpath(binDir));
+
+        const QString fakePacman = binDir + "/pacman";
+        write(fakePacman, "#!/bin/sh\necho 'demo 1.0.0-1'\n");
+        QVERIFY(QFile::setPermissions(fakePacman, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+
+        const QString step1Gate = dir.path() + "/step1.go";
+        const QString step2StartGate = dir.path() + "/step2_start.go";
+        const QString step2Gate = dir.path() + "/step2.go";
+        const QString pwLog = dir.path() + "/passwords.txt";
+
+        // Tiny helper script simulating SUDO_ASKPASS client over PARCEL_ASKPASS_SOCKET.
+        const QString askHelper = binDir + "/ask_helper.py";
+        write(askHelper,
+              "#!/usr/bin/env python3\n"
+              "import os, socket, sys\n"
+              "s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n"
+              "s.connect(os.environ['PARCEL_ASKPASS_SOCKET'])\n"
+              "s.sendall((sys.argv[1] + '\\n').encode())\n"
+              "data = b''\n"
+              "while not data.endswith(b'\\n'):\n"
+              "    chunk = s.recv(1024)\n"
+              "    if not chunk:\n"
+              "        break\n"
+              "    data += chunk\n"
+              "s.close()\n"
+              "sys.stdout.write(data.decode().strip())\n");
+        QVERIFY(QFile::setPermissions(askHelper, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+
+        // Fake yay that triggers TWO authentication prompts during one install:
+        // Prompt #1: fingerprint prompt -> user queues password -> timeout hands off to askpass.
+        // Prompt #2: second fingerprint prompt -> mismatch -> timeout -> live password prompt.
+        const QString fakeYay = binDir + "/yay";
+        write(fakeYay,
+              "#!/bin/sh\n"
+              "set -eu\n"
+              "echo 'Place your right index finger on the fingerprint reader'\n"
+              "while [ ! -f '" + step1Gate.toUtf8() + "' ]; do sleep 0.02; done\n"
+              "echo 'Verification timed out'\n"
+              "PW1=$(python3 '" + askHelper.toUtf8() + "' '[sudo] password for test (1):')\n"
+              "echo \"$PW1\" >> '" + pwLog.toUtf8() + "'\n"
+              "echo '==> Finished making: demo 1.0.0-1'\n"
+              "while [ ! -f '" + step2StartGate.toUtf8() + "' ]; do sleep 0.02; done\n"
+              "echo 'Place your right index finger on the fingerprint reader'\n"
+              "while [ ! -f '" + step2Gate.toUtf8() + "' ]; do sleep 0.02; done\n"
+              "echo 'Failed to match fingerprint'\n"
+              "echo 'Verification timed out'\n"
+              "PW2=$(python3 '" + askHelper.toUtf8() + "' '[sudo] password for test (2):')\n"
+              "echo \"$PW2\" >> '" + pwLog.toUtf8() + "'\n"
+              "echo '(1/1) installing demo'\n"
+              "exit 0\n");
+        QVERIFY(QFile::setPermissions(fakeYay, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+
+        const QByteArray oldPath = qgetenv("PATH");
+        qputenv("PATH", binDir.toUtf8() + ":" + oldPath);
+        const auto restorePath = qScopeGuard([&]() { qputenv("PATH", oldPath); });
+
+        Backend backend(dir.path(), false);
+        QVariantMap item;
+        item.insert("id", "aur:demo");
+        item.insert("name", "demo");
+        item.insert("displayName", "Demo");
+        item.insert("source", "aur");
+        backend.installApp(item);
+
+        // Prompt #1: system asks for fingerprint; user enters password instead while sensor is active.
+        QTRY_VERIFY(backend.authPromptPending());
+        QVERIFY(backend.authFingerprintActive());
+        QVERIFY(backend.authFingerprintMessage().contains("right index finger"));
+        const int firstAttempt = backend.authPromptAttempt();
+
+        backend.submitAuthPassword("first-secret");
+        QVERIFY(backend.authPasswordQueued());
+        write(step1Gate, "go");
+
+        // Queued password is automatically delivered when fingerprint times out, dismissing prompt #1.
+        QTRY_VERIFY(!backend.authPromptPending());
+
+        // Advance to Prompt #2: SECOND authentication prompt during the same install MUST also prompt the user!
+        write(step2StartGate, "go");
+        QTRY_VERIFY(backend.authPromptPending());
+        QVERIFY(backend.authFingerprintActive());
+        QVERIFY(backend.authPromptAttempt() > firstAttempt);
+        write(step2Gate, "go");
+
+        // After fingerprint fails and times out, prompt transitions to password-required mode.
+        QTRY_VERIFY(backend.authPasswordRequired());
+        QVERIFY(!backend.authFingerprintActive());
+        backend.submitAuthPassword("second-secret");
+
+        QTRY_VERIFY(!backend.busy());
+        QVERIFY2(backend.errorMessage().isEmpty(), qPrintable(backend.errorMessage()));
+        QVERIFY(!backend.authPromptPending());
+
+        QFile logFile(pwLog);
+        QVERIFY(logFile.open(QIODevice::ReadOnly));
+        const QStringList recorded = QString::fromUtf8(logFile.readAll()).trimmed().split('\n');
+        QCOMPARE(recorded, QStringList({"first-secret", "second-secret"}));
+    }
+
 private:
     static void write(const QString &path, const QByteArray &contents) {
         QFile file(path);

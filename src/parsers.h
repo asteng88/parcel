@@ -75,6 +75,18 @@ struct OperationProgressUpdate {
     QString detail;
 };
 
+struct AuthPromptEvent {
+    enum Kind {
+        None,
+        FingerprintPrompt,
+        FingerprintRetry,
+        FingerprintTimeout,
+        PasswordPrompt,
+        PasswordRetry,
+    } kind = None;
+    QString message;
+};
+
 struct LocalPackageInfo {
     bool valid = false;
     QString kind;        // "appimage", "pkg", "deb", "archive", "flatpakref", "script"
@@ -146,6 +158,15 @@ QString desktopFileContents(const QString &slug,
 
 // Parses a single line of pacman / yay / makepkg / flatpak / build output into progress (0..1) and step detail.
 OperationProgressUpdate parseOperationProgress(const QString &rawLine, bool isAur, double currentProgress = -1.0);
+
+// Parses a line of sudo / PAM / pam_fprintd output for authentication prompts or retry feedback.
+AuthPromptEvent parseAuthPromptLine(const QString &rawLine);
+
+// Formats an fprintd finger identifier (e.g. "right-index-finger" or "any") into a user-facing prompt.
+QString formatFingerPrompt(const QString &fingerName);
+
+// Returns true when an active (uncommented) pam_fprintd.so line exists in a PAM config file.
+bool pamConfigHasFprintd(const QString &pamContents);
 
 // Formats a byte count into a human-readable string (e.g. "12.4 MB").
 QString formatByteSize(qint64 bytes);

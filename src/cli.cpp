@@ -173,7 +173,7 @@ int run(const QStringList &args) {
         });
         QObject::connect(&backend, &Backend::authPromptChanged, &loop, [&]() {
             if (backend.authPromptPending()) {
-                err << "Error: administrator password required; open Parcel GUI or run with sudo pacman -U\n";
+                err << "Error: administrator authentication required; open Parcel GUI or run with sudo pacman -U\n";
                 backend.cancelAuthPrompt();
                 ok = false;
                 loop.quit();
