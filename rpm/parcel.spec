@@ -16,7 +16,7 @@ BuildRequires:  desktop-file-utils
 Requires:       qt6-qtbase
 Requires:       qt6-qtbase-gui
 Requires:       qt6-qtdeclarative
-Requires:       qt6-qtwayland
+Requires:       qt6-qtsvg
 Requires:       xdg-desktop-portal
 Requires:       bsdtar
 Requires:       (dnf5 or dnf)
@@ -59,7 +59,7 @@ install -Dm755 build/parcel %{buildroot}%{_bindir}/parcel
 install -Dm644 LICENSE %{buildroot}%{_licensedir}/%{name}/LICENSE
 install -Dm644 rpm/parcel.desktop %{buildroot}%{_datadir}/applications/parcel.desktop
 for sz in 512 256 128 64 48 32; do
-    install -Dm644 pkgbuild/icons/parcel-${sz}.png \
+    install -Dm644 rpm/icons/parcel-${sz}.png \
         %{buildroot}%{_datadir}/icons/hicolor/${sz}x${sz}/apps/parcel.png
 done
 

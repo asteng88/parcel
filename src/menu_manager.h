@@ -91,15 +91,6 @@ QStringList deduplicateUserEntries(const QString &keepDesktopPath,
 QVector<DuplicateMenuEntry> scanDuplicateAndBrokenEntries(const QString &userAppsDir = {},
                                                           const QStringList &systemAppsDirs = {});
 
-// Checks whether a .desktop entry already includes native Wayland Ozone flags.
-bool isWaylandFlagEnabled(const QString &desktopPath);
-
-// Enables or disables --ozone-platform-hint=auto on a .desktop entry (creating a user override if needed).
-MenuEntryResult setWaylandFlag(const QString &desktopPath,
-                               bool enabled,
-                               const QString &userAppsDir = {},
-                               bool refreshCache = true);
-
 // Updates custom environment variables (KEY=VAL ...) and extra launch arguments on a .desktop entry's Exec= line.
 MenuEntryResult setLaunchOptions(const QString &desktopPath,
                                  const QString &envVars,

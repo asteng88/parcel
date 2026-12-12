@@ -1,7 +1,7 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.Material
 import QtQuick.Layouts
+import "modernrust"
 
 Item {
     id: root
@@ -13,8 +13,8 @@ Item {
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 18
-        spacing: 12
+        anchors.margins: 20
+        spacing: 14
 
         RowLayout {
             Layout.fillWidth: true
@@ -23,12 +23,14 @@ Item {
             ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 2
+
                 Label {
                     text: qsTr("Device Firmware (LVFS / fwupd)")
                     color: theme.text
-                    font.pixelSize: 16
+                    font.pixelSize: 17
                     font.weight: Font.DemiBold
                 }
+
                 Label {
                     text: backend.fwupdAvailable
                           ? qsTr("%1 device(s) detected · %2 update(s) available")
@@ -40,59 +42,48 @@ Item {
                 }
             }
 
-            Button {
+            ModernButton {
                 text: qsTr("Refresh LVFS")
+                variant: "outline"
+                iconName: "refresh"
                 enabled: !backend.busy && backend.fwupdAvailable
                 onClicked: backend.refreshFirmwareMetadata()
             }
 
-            Button {
+            ModernButton {
                 text: qsTr("Scan Devices")
+                variant: "outline"
+                iconName: "cpu"
                 enabled: !backend.busy
                 onClicked: backend.refreshFirmware()
             }
 
-            Button {
+            ModernButton {
                 text: qsTr("Update All (%1)").arg(backend.firmwareUpdateCount)
-                highlighted: backend.firmwareUpdateCount > 0
+                variant: backend.firmwareUpdateCount > 0 ? "filled" : "outline"
+                role: backend.firmwareUpdateCount > 0 ? "primary" : "secondary"
+                iconName: "download"
                 enabled: !backend.busy && backend.fwupdAvailable && backend.firmwareUpdateCount > 0
                 onClicked: backend.updateFirmware("")
             }
         }
 
-        // Graceful notice when fwupd is not installed (just like Shelly's optional fwupd support)
-        Rectangle {
+        SectionCard {
             visible: !backend.fwupdAvailable || backend.firmwareError.length > 0
             Layout.fillWidth: true
-            implicitHeight: errCol.implicitHeight + 24
-            radius: Math.min(6, theme.radius)
-            color: theme.card
-            border.color: theme.warning
-            border.width: 1
+            title: !backend.fwupdAvailable ? qsTr("fwupd is not installed") : qsTr("Firmware status")
+            iconName: "warning"
+            badgeRole: "warning"
+            border.color: theme.warningBorder
 
-            ColumnLayout {
-                id: errCol
-                anchors.fill: parent
-                anchors.margins: 12
-                spacing: 6
-                Label {
-                    Layout.fillWidth: true
-                    text: !backend.fwupdAvailable
-                          ? qsTr("fwupd is not installed")
-                          : qsTr("Firmware status")
-                    color: theme.warning
-                    font.pixelSize: 13
-                    font.weight: Font.DemiBold
-                }
-                Label {
-                    Layout.fillWidth: true
-                    text: backend.firmwareError.length > 0
-                          ? backend.firmwareError
-                          : qsTr("Install the optional 'fwupd' package from Fedora repos to update UEFI/BIOS and peripheral firmware directly from Parcel.")
-                    color: theme.textMuted
-                    font.pixelSize: 12
-                    wrapMode: Text.Wrap
-                }
+            Label {
+                Layout.fillWidth: true
+                text: backend.firmwareError.length > 0
+                      ? backend.firmwareError
+                      : qsTr("Install the optional 'fwupd' package from Fedora repos to update UEFI/BIOS and peripheral firmware directly from Parcel.")
+                color: theme.textMuted
+                font.pixelSize: 12
+                wrapMode: Text.WordWrap
             }
         }
 
@@ -100,28 +91,42 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
-            spacing: 8
+            spacing: 10
             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
             model: backend.firmwareDevices
 
             delegate: Rectangle {
                 required property var modelData
                 width: ListView.view.width - 8
-                implicitHeight: devRow.implicitHeight + 22
-                radius: Math.min(6, theme.radius)
-                color: theme.card
-                border.color: modelData.updateAvailable ? theme.accent : theme.border
-                border.width: 1
+                implicitHeight: devRow.implicitHeight + 24
+                radius: theme.radiusLg
+                color: theme.surface
+                border.color: modelData.updateAvailable ? theme.accentBorder : theme.border
+                border.width: modelData.updateAvailable ? 1.5 : 1
 
                 RowLayout {
                     id: devRow
                     anchors.fill: parent
-                    anchors.margins: 11
+                    anchors.margins: 12
                     spacing: 12
+
+                    Rectangle {
+                        Layout.preferredWidth: 36
+                        Layout.preferredHeight: 36
+                        radius: theme.radiusMd
+                        color: modelData.updateAvailable ? theme.accentBg : theme.surfaceAlt
+
+                        ModernIcon {
+                            anchors.centerIn: parent
+                            name: "cpu"
+                            size: 18
+                            color: modelData.updateAvailable ? theme.accent : theme.textMuted
+                        }
+                    }
 
                     ColumnLayout {
                         Layout.fillWidth: true
-                        spacing: 3
+                        spacing: 4
 
                         RowLayout {
                             spacing: 8
@@ -131,34 +136,17 @@ Item {
                                 font.pixelSize: 14
                                 font.weight: Font.DemiBold
                             }
-                            Rectangle {
+                            ModernBadge {
                                 visible: Boolean(modelData.vendor)
-                                implicitWidth: venLbl.implicitWidth + 10
-                                implicitHeight: 18
-                                radius: Math.min(4, theme.radius)
-                                color: theme.surfaceAlt
-                                Label {
-                                    id: venLbl
-                                    anchors.centerIn: parent
-                                    text: modelData.vendor
-                                    color: theme.textMuted
-                                    font.pixelSize: 10
-                                }
+                                text: modelData.vendor || ""
+                                role: "neutral"
+                                compact: true
                             }
-                            Rectangle {
+                            ModernBadge {
                                 visible: modelData.updateAvailable
-                                implicitWidth: updLbl.implicitWidth + 10
-                                implicitHeight: 18
-                                radius: Math.min(4, theme.radius)
-                                color: theme.accent
-                                Label {
-                                    id: updLbl
-                                    anchors.centerIn: parent
-                                    text: qsTr("Update: %1").arg(modelData.latestVersion)
-                                    color: theme.accentForeground
-                                    font.pixelSize: 10
-                                    font.weight: Font.Bold
-                                }
+                                text: qsTr("Update: %1").arg(modelData.latestVersion)
+                                role: "primary"
+                                compact: true
                             }
                         }
 
@@ -184,10 +172,12 @@ Item {
                         }
                     }
 
-                    Button {
+                    ModernButton {
                         visible: modelData.updateAvailable
                         text: qsTr("Update")
-                        highlighted: true
+                        variant: "filled"
+                        role: "primary"
+                        iconName: "arrow_down"
                         enabled: !backend.busy
                         onClicked: backend.updateFirmware(modelData.deviceId)
                     }

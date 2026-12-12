@@ -12,8 +12,8 @@ namespace {
 QString inferDefaultKind(const ParcelApp &app) {
     if (app.source == "repo")
         return "repo";
-    if (app.source == "aur")
-        return "aur";
+    if (app.source == "copr")
+        return "copr";
     if (app.source == "flatpak")
         return "flatpak";
     if (app.source == "github") {
@@ -21,6 +21,8 @@ QString inferDefaultKind(const ParcelApp &app) {
             return "archive";
         if (app.repository == "deb")
             return "deb";
+        if (app.repository == "rpm")
+            return "rpm";
         return "appimage";
     }
     if (app.source == "local") {
@@ -28,8 +30,8 @@ QString inferDefaultKind(const ParcelApp &app) {
             return "archive";
         if (app.repository == "deb")
             return "deb";
-        if (app.repository == "pkg")
-            return "pkg";
+        if (app.repository == "rpm")
+            return "rpm";
         return "appimage";
     }
     return app.source;
@@ -56,8 +58,6 @@ QJsonObject ParcelApp::toJson() const {
         obj["downloadUrl"] = downloadUrl;
     if (!githubRepo.isEmpty())
         obj["githubRepo"] = githubRepo;
-    if (!aurPkgbase.isEmpty())
-        obj["aurPkgbase"] = aurPkgbase;
     if (!updateFeedUrl.isEmpty())
         obj["updateFeedUrl"] = updateFeedUrl;
     if (!updateSourceLabel.isEmpty())
@@ -79,20 +79,20 @@ QJsonObject ParcelApp::toJson() const {
         obj["desktopPath"] = desktopPath;
     if (!assetName.isEmpty())
         obj["assetName"] = assetName;
-    if (!pkgbuildPath.isEmpty())
-        obj["pkgbuildPath"] = pkgbuildPath;
     if (!previousPkgPath.isEmpty())
         obj["previousPkgPath"] = previousPkgPath;
     if (!previousVersion.isEmpty())
         obj["previousVersion"] = previousVersion;
-    if (!aurPublishedPkg.isEmpty())
-        obj["aurPublishedPkg"] = aurPublishedPkg;
-    if (!aurPublishedVersion.isEmpty())
-        obj["aurPublishedVersion"] = aurPublishedVersion;
     if (!specPath.isEmpty())
         obj["specPath"] = specPath;
     if (!coprProject.isEmpty())
         obj["coprProject"] = coprProject;
+    if (!coprPublishedProject.isEmpty())
+        obj["coprPublishedProject"] = coprPublishedProject;
+    if (!coprPublishedVersion.isEmpty())
+        obj["coprPublishedVersion"] = coprPublishedVersion;
+    if (!coprBuildUrl.isEmpty())
+        obj["coprBuildUrl"] = coprBuildUrl;
     if (!launchEnv.isEmpty())
         obj["launchEnv"] = launchEnv;
     if (!launchArgs.isEmpty())
@@ -103,8 +103,6 @@ QJsonObject ParcelApp::toJson() const {
         obj["explicitInstall"] = false;
     if (!selectedForUpdate)
         obj["selectedForUpdate"] = false;
-    if (waylandForced)
-        obj["waylandForced"] = true;
     obj["inMenu"] = inMenu;
     if (!menuCategory.isEmpty())
         obj["menuCategory"] = menuCategory;
@@ -124,7 +122,7 @@ ParcelApp ParcelApp::fromJson(const QJsonObject &obj) {
         app.kind = inferDefaultKind(app);
     app.installMode = obj.value("installMode").toString("default");
     app.packageId = obj.value("packageId").toString();
-    if (app.packageId.isEmpty() && (app.source == "repo" || app.source == "copr" || app.source == "aur" || app.source == "flatpak"))
+    if (app.packageId.isEmpty() && (app.source == "repo" || app.source == "copr" || app.source == "flatpak"))
         app.packageId = app.name;
     app.description = obj.value("description").toString();
     app.url = obj.value("url").toString();
@@ -132,7 +130,6 @@ ParcelApp ParcelApp::fromJson(const QJsonObject &obj) {
     app.githubRepo = obj.value("githubRepo").toString();
     if (app.githubRepo.isEmpty() && app.source == "github" && app.repository.contains('/'))
         app.githubRepo = app.repository;
-    app.aurPkgbase = obj.value("aurPkgbase").toString();
     app.updateFeedUrl = obj.value("updateFeedUrl").toString();
     app.updateSourceLabel = obj.value("updateSourceLabel").toString();
     app.updateUrl = obj.value("updateUrl").toString();
@@ -145,19 +142,18 @@ ParcelApp ParcelApp::fromJson(const QJsonObject &obj) {
     app.symlinkPath = obj.value("symlinkPath").toString();
     app.desktopPath = obj.value("desktopPath").toString();
     app.assetName = obj.value("assetName").toString();
-    app.pkgbuildPath = obj.value("pkgbuildPath").toString();
     app.previousPkgPath = obj.value("previousPkgPath").toString();
     app.previousVersion = obj.value("previousVersion").toString();
-    app.aurPublishedPkg = obj.value("aurPublishedPkg").toString();
-    app.aurPublishedVersion = obj.value("aurPublishedVersion").toString();
     app.specPath = obj.value("specPath").toString();
     app.coprProject = obj.value("coprProject").toString();
+    app.coprPublishedProject = obj.value("coprPublishedProject").toString();
+    app.coprPublishedVersion = obj.value("coprPublishedVersion").toString();
+    app.coprBuildUrl = obj.value("coprBuildUrl").toString();
     app.launchEnv = obj.value("launchEnv").toString();
     app.launchArgs = obj.value("launchArgs").toString();
     app.versionLocked = obj.value("versionLocked").toBool(false);
     app.explicitInstall = obj.value("explicitInstall").toBool(true);
     app.selectedForUpdate = obj.value("selectedForUpdate").toBool(true);
-    app.waylandForced = obj.value("waylandForced").toBool(false);
     app.inMenu = obj.value("inMenu").toBool(!app.desktopPath.isEmpty());
     app.menuCategory = obj.value("menuCategory").toString();
     app.updateAvailable = obj.value("updateAvailable").toBool(false);
@@ -179,7 +175,6 @@ QVariantMap ParcelApp::toVariantMap() const {
         {"url", url},
         {"downloadUrl", downloadUrl},
         {"githubRepo", githubRepo},
-        {"aurPkgbase", aurPkgbase},
         {"updateFeedUrl", updateFeedUrl},
         {"updateSourceLabel", updateSourceLabel},
         {"updateUrl", updateUrl},
@@ -192,19 +187,18 @@ QVariantMap ParcelApp::toVariantMap() const {
         {"symlinkPath", symlinkPath},
         {"desktopPath", desktopPath},
         {"assetName", assetName},
-        {"pkgbuildPath", pkgbuildPath},
         {"previousPkgPath", previousPkgPath},
         {"previousVersion", previousVersion},
-        {"aurPublishedPkg", aurPublishedPkg},
-        {"aurPublishedVersion", aurPublishedVersion},
         {"specPath", specPath},
         {"coprProject", coprProject},
+        {"coprPublishedProject", coprPublishedProject},
+        {"coprPublishedVersion", coprPublishedVersion},
+        {"coprBuildUrl", coprBuildUrl},
         {"launchEnv", launchEnv},
         {"launchArgs", launchArgs},
         {"versionLocked", versionLocked},
         {"explicitInstall", explicitInstall},
         {"selectedForUpdate", selectedForUpdate},
-        {"waylandForced", waylandForced},
         {"inMenu", inMenu},
         {"menuCategory", menuCategory},
         {"updateAvailable", updateAvailable},

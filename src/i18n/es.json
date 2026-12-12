@@ -1,7 +1,16 @@
 {
-  "%n apps": { "one": "%n app", "other": "%n apps" },
-  "%n updates available": { "one": "%n actualización disponible", "other": "%n actualizaciones disponibles" },
-  "%n results": { "one": "%n resultado", "other": "%n resultados" },
+  "%n apps": {
+    "one": "%n app",
+    "other": "%n apps"
+  },
+  "%n updates available": {
+    "one": "%n actualización disponible",
+    "other": "%n actualizaciones disponibles"
+  },
+  "%n results": {
+    "one": "%n resultado",
+    "other": "%n resultados"
+  },
   "Installed": "Instaladas",
   "Discover": "Explorar",
   "Update All (%1)": "Actualizar todo (%1)",
@@ -13,21 +22,15 @@
   "All apps are up to date": "Todas las apps están actualizadas",
   "Checked %1": "Comprobado %1",
   "No apps installed with Parcel yet": "Aún no hay apps instaladas con Parcel",
-  "Search Arch & Omarchy repos, AUR, or GitHub Releases to install apps and track their updates here.": "Busca en los repos de Arch y Omarchy, AUR o GitHub Releases para instalar apps y seguir sus actualizaciones aquí.",
-  "Search for Apps": "Buscar apps",
   "Update: %1": "Actualización: %1",
   "Removed externally": "Eliminada externamente",
   "Update": "Actualizar",
   "Web": "Web",
   "Forget": "Olvidar",
   "Uninstall": "Desinstalar",
-  "Search repos, AUR, or GitHub (e.g. ripgrep, owner/repo)…": "Buscar repos, AUR o GitHub (p. ej. ripgrep, owner/repo)…",
-  "Search": "Buscar",
   "All Sources": "Todas las fuentes",
   "Repos": "Repos",
-  "AUR": "AUR",
   "GitHub": "GitHub",
-  "Searching repositories and GitHub…": "Buscando en repositorios y GitHub…",
   "Find apps across repos and the web": "Encuentra apps en repos y en la web",
   "No results for \"%1\"": "Sin resultados para \"%1\"",
   "Try another keyword or switch source filters above.": "Prueba con otra palabra clave o cambia el filtro de fuente arriba.",

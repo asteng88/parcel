@@ -1,15 +1,15 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.Material
 import QtQuick.Layouts
+import "modernrust"
 
 Dialog {
     id: dialog
     modal: true
     dim: true
-    width: Math.min(parent ? parent.width - 48 : 420, 420)
+    padding: 0
+    width: Math.min(parent ? parent.width - 48 : 440, 440)
     closePolicy: Popup.CloseOnEscape
-    Material.roundedScale: theme.radius
 
     property string message: ""
     property bool wasSubmitted: false
@@ -31,39 +31,35 @@ Dialog {
         passwordField.text = ""
     }
 
-    background: Rectangle {
-        radius: theme.radius
-        color: "#16161c"
-        border.color: "#2e2e3b"
-        border.width: 1
+    background: Rectangle { color: "transparent"; radius: theme.radiusLg }
+
+    Overlay.modal: Rectangle {
+        color: theme.scrim
     }
 
-    contentItem: ColumnLayout {
-        spacing: 14
+    contentItem: PromptCard {
+        title: qsTr("Authentication Required")
+        subtitle: qsTr("Administrator privileges are required for this Fedora system action.")
+        iconName: "shield"
+        role: "primary"
+        onCloseRequested: dialog.close()
 
         Label {
             Layout.fillWidth: true
-            text: qsTr("Authentication Required")
-            color: "#f4f4f8"
-            font.pixelSize: 16
-            font.weight: Font.DemiBold
-        }
-
-        Label {
-            Layout.fillWidth: true
+            visible: dialog.message.length > 0
             text: dialog.message
-            color: "#a8a8ba"
-            font.pixelSize: 13
-            wrapMode: Text.Wrap
+            color: theme.textMuted
+            font.pixelSize: 12
+            wrapMode: Text.WordWrap
         }
 
         Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: 40
-            radius: theme.radius
-            color: "#0e0e10"
-            border.color: passwordField.activeFocus ? theme.accent : "#2c2c37"
-            border.width: 1
+            radius: theme.radiusMd
+            color: theme.inputBg
+            border.color: passwordField.activeFocus ? theme.accent : theme.inputBorder
+            border.width: passwordField.activeFocus ? 2 : 1
 
             MouseArea {
                 anchors.fill: parent
@@ -71,38 +67,50 @@ Dialog {
                 onClicked: passwordField.forceActiveFocus()
             }
 
-            Item {
+            RowLayout {
                 anchors.fill: parent
                 anchors.leftMargin: 12
                 anchors.rightMargin: 12
-                clip: true
+                spacing: 8
 
-                Text {
-                    anchors.fill: parent
-                    verticalAlignment: Text.AlignVCenter
-                    visible: passwordField.text.length === 0
-                    text: qsTr("Password")
-                    color: "#6e6e80"
-                    font.pixelSize: 14
-                    elide: Text.ElideRight
+                ModernIcon {
+                    name: "lock"
+                    size: 15
+                    color: passwordField.activeFocus ? theme.accent : theme.textMuted
                 }
 
-                TextInput {
-                    id: passwordField
-                    anchors.fill: parent
-                    verticalAlignment: TextInput.AlignVCenter
-                    echoMode: TextInput.Password
-                    color: "#f4f4f8"
-                    selectionColor: theme.accent
-                    selectedTextColor: theme.accentForeground
-                    font.pixelSize: 14
-                    selectByMouse: true
-                    onAccepted: {
-                        dialog.wasSubmitted = true
-                        const pw = text
-                        text = ""
-                        dialog.close()
-                        dialog.submitted(pw)
+                Item {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+
+                    Text {
+                        anchors.fill: parent
+                        verticalAlignment: Text.AlignVCenter
+                        visible: passwordField.text.length === 0
+                        text: qsTr("Enter your password")
+                        color: theme.textFaint
+                        font.pixelSize: 13
+                        elide: Text.ElideRight
+                    }
+
+                    TextInput {
+                        id: passwordField
+                        anchors.fill: parent
+                        verticalAlignment: TextInput.AlignVCenter
+                        echoMode: TextInput.Password
+                        color: theme.text
+                        selectionColor: theme.accent
+                        selectedTextColor: theme.accentForeground
+                        font.pixelSize: 13
+                        selectByMouse: true
+                        onAccepted: {
+                            dialog.wasSubmitted = true
+                            const pw = text
+                            text = ""
+                            dialog.close()
+                            dialog.submitted(pw)
+                        }
                     }
                 }
             }
@@ -115,54 +123,18 @@ Dialog {
 
             Item { Layout.fillWidth: true }
 
-            Rectangle {
-                implicitWidth: cancelLbl.implicitWidth + 24
-                implicitHeight: 34
-                radius: theme.radius
-                color: cancelMouse.containsMouse ? "#262632" : "#1e1e27"
-                border.color: "#30303e"
-                border.width: 1
-
-                Label {
-                    id: cancelLbl
-                    anchors.centerIn: parent
-                    text: qsTr("Cancel")
-                    color: "#d0d0de"
-                    font.pixelSize: 13
-                }
-
-                MouseArea {
-                    id: cancelMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: dialog.close()
-                }
+            ModernButton {
+                text: qsTr("Cancel")
+                variant: "outline"
+                onClicked: dialog.close()
             }
 
-            Rectangle {
-                implicitWidth: okLbl.implicitWidth + 24
-                implicitHeight: 34
-                radius: theme.radius
-                color: theme.accent
-                opacity: okMouse.containsMouse ? 0.9 : 1.0
-
-                Label {
-                    id: okLbl
-                    anchors.centerIn: parent
-                    text: qsTr("Authenticate")
-                    color: theme.accentForeground
-                    font.pixelSize: 13
-                    font.weight: Font.DemiBold
-                }
-
-                MouseArea {
-                    id: okMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: passwordField.accepted()
-                }
+            ModernButton {
+                text: qsTr("Authenticate")
+                variant: "filled"
+                role: "primary"
+                iconName: "lock"
+                onClicked: passwordField.accepted()
             }
         }
     }

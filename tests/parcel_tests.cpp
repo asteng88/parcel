@@ -1,3 +1,4 @@
+#include <QColor>
 #include <QDir>
 #include <QFile>
 #include <QJsonDocument>
@@ -10,11 +11,12 @@
 #include <signal.h>
 
 #include "askpass.h"
-#include "aur_publisher.h"
 #include "backend.h"
+#include "copr_publisher.h"
 #include "fedora_tools.h"
 #include "manifest.h"
 #include "menu_manager.h"
+#include "modern_icon_provider.h"
 #include "package_inspector.h"
 #include "parsers.h"
 #include "theme.h"
@@ -63,46 +65,6 @@ private slots:
         QVERIFY(empty.apps().isEmpty());
     }
 
-    void pacmanSearchParser() {
-        const QString sample =
-            "omarchy/hype 1.2.0-1 [installed]\n"
-            "    Markdown presentation tool\n"
-            "extra/ripgrep 14.1.1-1 (search) [installed: 14.1.0-1]\n"
-            "    A search tool that combines the usability of ag with the raw speed of grep\n";
-        const auto results = Parsers::parsePacmanSearch(sample);
-        QCOMPARE(results.size(), 2);
-        QCOMPARE(results[0].id, QString("repo:hype"));
-        QCOMPARE(results[0].repository, QString("omarchy"));
-        QCOMPARE(results[0].version, QString("1.2.0-1"));
-        QCOMPARE(results[0].installedOnSystem, true);
-        QCOMPARE(results[0].description, QString("Markdown presentation tool"));
-
-        QCOMPARE(results[1].name, QString("ripgrep"));
-        QCOMPARE(results[1].repository, QString("extra"));
-        QCOMPARE(results[1].installedOnSystem, true);
-    }
-
-    void aurSearchAndInfoParsers() {
-        const QByteArray searchJson =
-            "{\"version\":5,\"type\":\"search\",\"resultcount\":2,\"results\":["
-            "{\"Name\":\"foo-git\",\"Version\":\"0.1-1\",\"Description\":\"Dev build\",\"NumVotes\":2,\"Popularity\":0.1},"
-            "{\"Name\":\"foo-bin\",\"Version\":\"1.5.0-1\",\"Description\":\"Prebuilt foo\",\"NumVotes\":140,\"Popularity\":8.4,\"URL\":\"https://example.org/foo\"}"
-            "]}";
-        QString err;
-        const auto results = Parsers::parseAurSearchJson(searchJson, &err);
-        QVERIFY(err.isEmpty());
-        QCOMPARE(results.size(), 2);
-        QCOMPARE(results[0].name, QString("foo-bin"));
-        QCOMPARE(results[0].id, QString("aur:foo-bin"));
-        QCOMPARE(results[0].votesOrStars, 140);
-
-        const QByteArray infoJson =
-            "{\"version\":5,\"type\":\"multiinfo\",\"results\":[{\"Name\":\"foo-bin\",\"Version\":\"1.6.0-1\"}]}";
-        const auto versions = Parsers::parseAurInfoVersions(infoJson, &err);
-        QVERIFY(err.isEmpty());
-        QCOMPARE(versions.value("foo-bin"), QString("1.6.0-1"));
-    }
-
     void githubSearchAndReleaseAssetSelection() {
         const QByteArray searchJson =
             "{\"items\":[{\"name\":\"obsidian-releases\",\"full_name\":\"obsidianmd/obsidian-releases\","
@@ -136,11 +98,7 @@ private slots:
         QVERIFY(!none.error.isEmpty());
     }
 
-    void checkupdatesAndVersionComparison() {
-        const auto updates = Parsers::parseCheckupdatesOutput("jq 1.8.1-1 -> 1.8.2-1\nripgrep 14.1.0-1 -> 14.1.1-1\n");
-        QCOMPARE(updates.value("jq"), QString("1.8.2-1"));
-        QCOMPARE(updates.value("ripgrep"), QString("14.1.1-1"));
-
+    void versionComparison() {
         QCOMPARE(Parsers::compareVersions("1.8.1-1", "1.8.2-1"), -1);
         QCOMPARE(Parsers::compareVersions("1.8.2-1", "1.8.2-1"), 0);
         QCOMPARE(Parsers::compareVersions("1.8.2-2", "1.8.2-1"), 1);
@@ -160,24 +118,20 @@ private slots:
         QVERIFY(desktop.contains("X-Parcel-Managed=true"));
     }
 
-    void operationProgressParserTracksRepoAndAurStages() {
-        auto u = Parsers::parseOperationProgress(":: Retrieving packages...", false, 0.15);
+    void operationProgressParserTracksDnfAndBuildStages() {
+        auto u = Parsers::parseOperationProgress("Updating and loading repositories:", false, 0.0);
         QVERIFY(u.matched);
-        QCOMPARE(u.progress, 0.20);
+        QCOMPARE(u.progress, 0.08);
 
-        u = Parsers::parseOperationProgress("Total (1/2)   12.0 MiB  4.0 MiB/s 00:03 [####] 50%", false, 0.20);
+        u = Parsers::parseOperationProgress("[1/2] Installing ripgrep-14.1.1-1.fc45.x86_64", false, 0.50);
         QVERIFY(u.matched);
-        QVERIFY(u.progress > 0.35 && u.progress < 0.40);
-
-        u = Parsers::parseOperationProgress("(1/2) installing ripgrep", false, 0.80);
-        QVERIFY(u.matched);
-        QVERIFY(u.progress > 0.85 && u.progress < 0.90);
+        QVERIFY(u.progress > 0.80);
         QVERIFY(u.detail.contains("ripgrep"));
 
-        // AUR build progress including ANSI codes and Cargo/Ninja steps
-        u = Parsers::parseOperationProgress("\x1b[1;32m==>\x1b[0m Starting build()...", true, 0.46);
+        // Build progress including ANSI codes and Cargo/Ninja/rpmbuild steps
+        u = Parsers::parseOperationProgress("Executing(%build): /bin/sh -e /var/tmp/rpm-tmp", true, 0.32);
         QVERIFY(u.matched);
-        QCOMPARE(u.progress, 0.50);
+        QCOMPARE(u.progress, 0.48);
 
         u = Parsers::parseOperationProgress("   Compiling eframe v0.37.0 (https://example.org/egui.git)", true, 0.50);
         QVERIFY(u.matched);
@@ -188,13 +142,9 @@ private slots:
         QVERIFY(u.matched);
         QVERIFY(u.progress > 0.60 && u.progress < 0.65);
 
-        u = Parsers::parseOperationProgress("==> Finished making: demo 1.0-1", true, 0.86);
+        u = Parsers::parseOperationProgress("Wrote: /tmp/RPMS/x86_64/demo-1.0-1.x86_64.rpm", true, 0.78);
         QVERIFY(u.matched);
-        QCOMPARE(u.progress, 0.90);
-
-        u = Parsers::parseOperationProgress("(1/1) installing demo", true, 0.94);
-        QVERIFY(u.matched);
-        QVERIFY(u.progress >= 0.96);
+        QCOMPARE(u.progress, 0.88);
 
         QCOMPARE(Parsers::formatByteSize(512), QString("512 B"));
         QCOMPARE(Parsers::formatByteSize(2048), QString("2.0 KiB"));
@@ -397,15 +347,10 @@ private slots:
         QTRY_VERIFY(::kill(static_cast<pid_t>(childPid), 0) != 0);
     }
 
-    void aurOptionsBuildFlagsAndPersist() {
+    void dnfOptionsBuildFlagsAndPersist() {
         QTemporaryDir dir;
         {
             Backend backend(dir.path(), false);
-            QCOMPARE(backend.aurCleanBuild(), false);
-            QCOMPARE(backend.aurSkipDiff(), true);
-            QCOMPARE(backend.aurSkipEdit(), true);
-            QCOMPARE(backend.aurSkipUpgradeMenu(), true);
-            QCOMPARE(backend.aurKeepMakeDeps(), true);
             QCOMPARE(backend.plainTextLog(), true);
 
             const QStringList defaultArgs = backend.buildDnfArgs("install", {"ripgrep"});
@@ -413,11 +358,6 @@ private slots:
             QVERIFY(defaultArgs.contains("-y"));
             QVERIFY(defaultArgs.contains("ripgrep"));
 
-            backend.setAurCleanBuild(true);
-            backend.setAurSkipDiff(false);
-            backend.setAurSkipEdit(false);
-            backend.setAurSkipUpgradeMenu(false);
-            backend.setAurKeepMakeDeps(false);
             backend.setPlainTextLog(false);
             backend.setSkipFlatpakUpdates(true);
             backend.setSkipAppImageUpdates(true);
@@ -432,24 +372,17 @@ private slots:
 
         // Reload in a fresh Backend instance to confirm settings.json persistence.
         Backend reloaded(dir.path(), false);
-        QCOMPARE(reloaded.aurCleanBuild(), true);
-        QCOMPARE(reloaded.aurSkipDiff(), false);
-        QCOMPARE(reloaded.aurSkipEdit(), false);
-        QCOMPARE(reloaded.aurSkipUpgradeMenu(), false);
-        QCOMPARE(reloaded.aurKeepMakeDeps(), false);
         QCOMPARE(reloaded.plainTextLog(), false);
         QCOMPARE(reloaded.skipFlatpakUpdates(), true);
         QCOMPARE(reloaded.skipAppImageUpdates(), true);
         QCOMPARE(reloaded.dnfBestAvailable(), true);
         QCOMPARE(reloaded.dnfSkipBroken(), true);
 
-        reloaded.resetAurOptions();
-        QCOMPARE(reloaded.aurCleanBuild(), false);
-        QCOMPARE(reloaded.aurSkipDiff(), true);
-        QCOMPARE(reloaded.aurSkipEdit(), true);
-        QCOMPARE(reloaded.aurSkipUpgradeMenu(), true);
-        QCOMPARE(reloaded.aurKeepMakeDeps(), true);
+        reloaded.resetOptions();
         QCOMPARE(reloaded.plainTextLog(), true);
+        QCOMPARE(reloaded.skipFlatpakUpdates(), false);
+        QCOMPARE(reloaded.dnfBestAvailable(), true);
+        QCOMPARE(reloaded.dnfSkipBroken(), false);
     }
 
     void dnfProcessReceivesConfiguredFlagsClosedStdinAndStripsAnsi() {
@@ -505,47 +438,35 @@ private slots:
         QVERIFY(!backend.activityLog().contains("\x1b["));
     }
 
-    void themeFallsBack() {
+    void themeModernRustPresetsAndIconProvider() {
         QTemporaryDir dir;
         const QByteArray oldCfg = qgetenv("XDG_CONFIG_HOME");
         qputenv("XDG_CONFIG_HOME", dir.path().toUtf8());
         const auto restoreCfg = qScopeGuard([&]() { qputenv("XDG_CONFIG_HOME", oldCfg); });
 
-        Theme theme(dir.path());
+        Theme theme;
         QVERIFY(!theme.accent().isEmpty());
         QVERIFY(theme.accent().startsWith('#'));
-        QVERIFY(theme.availablePresets().contains("fedora-dark"));
-        QVERIFY(theme.availablePresets().contains("tokyo-night"));
-    }
+        const QStringList presets = theme.availablePresets();
+        QVERIFY(presets.contains("fluent-light"));
+        QVERIFY(presets.contains("fluent-dark"));
+        QVERIFY(presets.contains("cosmo"));
+        QVERIFY(presets.contains("darkly"));
+        QVERIFY(presets.contains("cyborg"));
+        QVERIFY(presets.contains("minty"));
+        QVERIFY(presets.contains("dracula"));
+        QVERIFY(presets.contains("obsidian-paper"));
 
-    void themeReadsAccent() {
-        QTemporaryDir dir;
-        const QByteArray oldCfg = qgetenv("XDG_CONFIG_HOME");
-        qputenv("XDG_CONFIG_HOME", dir.path().toUtf8());
-        const auto restoreCfg = qScopeGuard([&]() { qputenv("XDG_CONFIG_HOME", oldCfg); });
-        QDir(dir.path()).mkpath("theme");
-        write(dir.path() + "/theme/colors.toml", "accent = \"#112233\"\n");
+        for (const QString &p : presets) {
+            QVERIFY(theme.presetSwatch(p).startsWith('#'));
+            QVERIFY(!theme.presetDisplayName(p).isEmpty());
+        }
 
-        Theme theme(dir.path());
-        QCOMPARE(theme.accent(), QString("#112233"));
-        QCOMPARE(theme.accentForeground(), QString("#f8fafc"));
-    }
-
-    void themeFollowsHyprlandRounding() {
-        QTemporaryDir dir;
-        const QByteArray oldCfg = qgetenv("XDG_CONFIG_HOME");
-        qputenv("XDG_CONFIG_HOME", dir.path().toUtf8());
-        const auto restoreCfg = qScopeGuard([&]() { qputenv("XDG_CONFIG_HOME", oldCfg); });
-
-        const QString response = dir.filePath("response.json"), command = dir.filePath("hyprctl");
-        write(command, "#!/bin/sh\ncat '" + response.toUtf8() + "'\n");
-        QVERIFY(QFile::setPermissions(command, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
-        write(response, "{\"int\":0}");
-
-        Theme theme(dir.path(), nullptr, command);
-        QCOMPARE(theme.radius(), 0);
-        write(response, "{\"int\":6}");
-        QTRY_COMPARE(theme.radius(), 6);
+        ModernIconProvider provider;
+        QSize sz;
+        const QImage img = provider.requestImage("package?fg=%23f5f5f5&accent=%2360cdff", &sz, QSize(32, 32));
+        QVERIFY(!img.isNull());
+        QCOMPARE(img.size(), QSize(32, 32));
     }
 
     void translatorFallsBackToEnglish() {
@@ -662,9 +583,6 @@ private slots:
         const auto sGh = Parsers::parseManualOnlineSource("owner/cool-app");
         QVERIFY(sGh.valid);
         QCOMPARE(sGh.githubRepo, QString("owner/cool-app"));
-        const auto sAur = Parsers::parseManualOnlineSource("aur:cool-app-bin");
-        QVERIFY(sAur.valid);
-        QCOMPARE(sAur.aurPkgbase, QString("cool-app-bin"));
         const auto sUrl = Parsers::parseManualOnlineSource("https://updates.example.org/latest-linux.yml");
         QVERIFY(sUrl.valid);
         QCOMPARE(sUrl.updateFeedUrl, QString("https://updates.example.org/latest-linux.yml"));
@@ -739,9 +657,9 @@ private slots:
         QCOMPARE(arcMeta.updateFeedUrl, QString("https://cdn.example.org/demo"));
         QCOMPARE(arcMeta.asarIconEntry, QString("icon.png"));
 
-        const QString pkgbuild = PackageInspector::generatePkgbuildFromArchive("DemoApp.tar.gz", arcMeta, "Development");
-        QVERIFY(pkgbuild.contains("pkgname=demo-studio"));
-        QVERIFY(pkgbuild.contains("chmod 4755"));
+        const QString spec = PackageInspector::generateRpmSpecFromArchive("DemoApp.tar.gz", arcMeta, "Development");
+        QVERIFY(spec.contains("Name:           demo-studio"));
+        QVERIFY(spec.contains("chmod 4755"));
 
         const auto arcInst = PackageInspector::installArchiveLocal(tarPath, arcMeta, true, "Development", {}, homeDir.path());
         QVERIFY2(arcInst.ok, qPrintable(arcInst.error));
@@ -842,64 +760,20 @@ private slots:
         QVERIFY(QFileInfo::exists(homeDir.path() + "/Applications/Mailcraft-0.16.0-linux-x86_64.AppImage"));
     }
 
-    void rpmAndAppImagePkgbuildGenerationAndAurExport() {
+    void rpmAndAppImageSpecGeneration() {
         const auto rpmInfo = Parsers::parseLocalPackageFile("/tmp/super-app-2.4.1-1.x86_64.rpm");
         QVERIFY(rpmInfo.valid);
         QCOMPARE(rpmInfo.kind, QString("rpm"));
         QCOMPARE(rpmInfo.name, QString("super-app"));
         QCOMPARE(rpmInfo.version, QString("2.4.1"));
 
-        RpmMetadata rpmMeta;
-        rpmMeta.valid = true;
-        rpmMeta.packageName = "Super App";
-        rpmMeta.slug = "super-app";
-        rpmMeta.version = "2.4.1";
-        rpmMeta.summary = "Fast cross-platform tool";
-        rpmMeta.architecture = "x86_64";
-        rpmMeta.homepage = "https://example.org/super-app";
-        rpmMeta.hasChromeSandbox = true;
-        rpmMeta.chromeSandboxPaths = {"/opt/SuperApp/chrome-sandbox"};
-
-        const QString rpmPb = PackageInspector::generatePkgbuildFromRpm("super-app-2.4.1-1.x86_64.rpm", rpmMeta);
-        QVERIFY(rpmPb.contains("pkgname=super-app"));
-        QVERIFY(rpmPb.contains("pkgver=2.4.1"));
-        QVERIFY(rpmPb.contains("bsdtar -xf 'super-app-2.4.1-1.x86_64.rpm' -C \"$pkgdir\""));
-        QVERIFY(rpmPb.contains("chmod 4755 \"$pkgdir/opt/SuperApp/chrome-sandbox\""));
-
-        const QString appImgPb = PackageInspector::generatePkgbuildFromAppImage(
+        const QString appImgSpec = PackageInspector::generateRpmSpecFromAppImage(
             "NotesApp-1.5.0-x86_64.AppImage", "notesapp", "NotesApp", "1.5.0",
             "Markdown notes", "https://github.com/acme/notesapp", "Office");
-        QVERIFY(appImgPb.contains("pkgname=notesapp"));
-        QVERIFY(!appImgPb.contains("depends=('fuse2')"));
-        QVERIFY(appImgPb.contains("--appimage-extract"));
-        QVERIFY(appImgPb.contains("/opt/notesapp/AppRun"));
-        QVERIFY(appImgPb.contains("Exec=\"${_exec}\" %U"));
-        QVERIFY(!appImgPb.contains("%%U"));
-        QVERIFY(appImgPb.contains("Categories=Office;"));
-
-        QTemporaryDir pbDir;
-        QTemporaryDir exportRoot;
-        write(pbDir.filePath("PKGBUILD"), appImgPb.toUtf8());
-        write(pbDir.filePath("NotesApp-1.5.0-x86_64.AppImage"), "fake-appimage-payload");
-
-        const auto exported = PackageInspector::exportAurPackage(
-            pbDir.path(), exportRoot.path(), "notesapp",
-            "https://github.com/acme/notesapp/releases/download/v1.5.0/NotesApp-1.5.0-x86_64.AppImage",
-            "https://github.com/acme/notesapp");
-        QVERIFY2(exported.ok, qPrintable(exported.error));
-        QCOMPARE(exported.aurPkgName, QString("notesapp-bin"));
-        QVERIFY(QFileInfo::exists(exported.pkgbuildPath));
-        QVERIFY(QFileInfo::exists(exported.readmePath));
-
-        QFile pbOut(exported.pkgbuildPath);
-        QVERIFY(pbOut.open(QIODevice::ReadOnly));
-        const QString pbText = QString::fromUtf8(pbOut.readAll());
-        QVERIFY(pbText.contains("pkgname=notesapp-bin"));
-        QVERIFY(pbText.contains("provides=('notesapp')"));
-        QVERIFY(pbText.contains("https://github.com/acme/notesapp/releases/download/v1.5.0/NotesApp-1.5.0-x86_64.AppImage"));
-        QVERIFY(!pbText.contains("sha256sums=('SKIP')"));
-        if (!QStandardPaths::findExecutable("makepkg").isEmpty())
-            QVERIFY(QFileInfo::exists(exported.srcinfoPath));
+        QVERIFY(appImgSpec.contains("Name:           notesapp"));
+        QVERIFY(appImgSpec.contains("--appimage-extract"));
+        QVERIFY(appImgSpec.contains("/opt/notesapp/AppRun"));
+        QVERIFY(appImgSpec.contains("Categories=Office;"));
     }
 
     void searchResultRankingAndInstallability() {
@@ -1044,70 +918,6 @@ private slots:
         QVERIFY(QFileInfo::exists(backend2.manifest().find("archive:crafttool")->desktopPath));
     }
 
-    void aurAutoSetupAndCredentialsBackupImportRoundTrip() {
-        QTemporaryDir home1;
-        QTemporaryDir data1;
-        // Pre-seed ~/.ssh/config to ensure Parcel preserves unrelated host blocks.
-        QVERIFY(QDir().mkpath(home1.path() + "/.ssh"));
-        write(home1.path() + "/.ssh/config", "Host github.com\n  User git\n");
-
-        const auto setup = AurPublisher::autoSetupNewAccount(
-            data1.path(), "testauruser", "Alex Example", "alex@example.com", home1.path());
-        QVERIFY2(setup.ok, qPrintable(setup.error));
-        QVERIFY(setup.keyGenerated);
-        QVERIFY(setup.sshConfigUpdated);
-        QVERIFY(setup.profile.hasKey());
-        QVERIFY(setup.profile.sshConfigInstalled);
-        QCOMPARE(setup.profile.maintainerHeader(), QString("# Maintainer: Alex Example <alex@example.com>"));
-        QVERIFY(QFileInfo::exists(setup.backupFile));
-
-        // Verify ~/.ssh/config kept github.com AND added aur.archlinux.org.
-        QFile cfg(home1.path() + "/.ssh/config");
-        QVERIFY(cfg.open(QIODevice::ReadOnly));
-        const QString cfgText = QString::fromUtf8(cfg.readAll());
-        QVERIFY(cfgText.contains("Host github.com"));
-        QVERIFY(cfgText.contains("Host aur.archlinux.org"));
-        QVERIFY(cfgText.contains("parcel_aur_ed25519"));
-
-        // Export to a custom portable backup file and import into a brand-new machine home/data dir.
-        QTemporaryDir transferDir;
-        const QString portableFile = transferDir.filePath("my-aur-backup.json");
-        QString err;
-        QVERIFY2(AurPublisher::exportCredentialsBundle(setup.profile, portableFile, &err), qPrintable(err));
-        const auto perms = QFile::permissions(portableFile);
-        QVERIFY(perms.testFlag(QFile::ReadOwner));
-        QVERIFY(perms.testFlag(QFile::WriteOwner));
-        QVERIFY(!perms.testFlag(QFile::ReadOther));
-
-        QTemporaryDir home2;
-        QTemporaryDir data2;
-        const auto imported = AurPublisher::importCredentialsBundle(portableFile, data2.path(), home2.path());
-        QVERIFY2(imported.ok, qPrintable(imported.error));
-        QCOMPARE(imported.profile.username, QString("testauruser"));
-        QCOMPARE(imported.profile.maintainerName, QString("Alex Example"));
-        QCOMPARE(imported.profile.email, QString("alex@example.com"));
-        QCOMPARE(imported.profile.publicKey, setup.profile.publicKey);
-        QVERIFY(imported.profile.hasKey());
-        QVERIFY(imported.profile.sshConfigInstalled);
-
-        // Verify exported AUR PKGBUILD includes the Maintainer header.
-        QTemporaryDir pbDir;
-        QTemporaryDir expDir;
-        const QString rawPb = PackageInspector::generatePkgbuildFromAppImage(
-            "Demo-1.0.0-x86_64.AppImage", "demo", "Demo", "1.0.0", "Demo app");
-        write(pbDir.filePath("PKGBUILD"), rawPb.toUtf8());
-        write(pbDir.filePath("Demo-1.0.0-x86_64.AppImage"), "payload");
-        const auto aurExp = PackageInspector::exportAurPackage(
-            pbDir.path(), expDir.path(), "demo",
-            "https://example.org/Demo-1.0.0-x86_64.AppImage",
-            "https://example.org",
-            imported.profile.maintainerHeader());
-        QVERIFY2(aurExp.ok, qPrintable(aurExp.error));
-        QFile pbOut(aurExp.pkgbuildPath);
-        QVERIFY(pbOut.open(QIODevice::ReadOnly));
-        QVERIFY(QString::fromUtf8(pbOut.readAll()).startsWith("# Maintainer: Alex Example <alex@example.com>\n"));
-    }
-
     void menuManagerDetectsAndDeduplicatesBrokenAndDuplicateEntries() {
         QTemporaryDir sysDir;
         QTemporaryDir userDir;
@@ -1150,20 +960,19 @@ private slots:
         QCOMPARE(MenuManager::scanDuplicateAndBrokenEntries(userDir.path(), {sysDir.path()}).size(), 0);
     }
 
-    void elfDepsChecksumLintAndWaylandToggle() {
-        // 1. ELF dependency detection on a real Arch binary + PKGBUILD depends injection.
+    void elfDepsChecksumAndLint() {
+        // 1. ELF dependency detection on a real Fedora binary + RPM spec Requires injection.
         if (!QStandardPaths::findExecutable("readelf").isEmpty() && QFileInfo::exists("/usr/bin/true")) {
             QTemporaryDir elfDir;
             QVERIFY(QFile::copy("/usr/bin/true", elfDir.filePath("true")));
             const auto rep = PackageInspector::detectElfDependencies(elfDir.path());
             QVERIFY(rep.scanned);
             QCOMPARE(rep.elfFileCount, 1);
-            QVERIFY(rep.archDepends.contains("glibc"));
+            QVERIFY(rep.rpmDepends.contains("glibc"));
 
-            const QString rawPb = "pkgname=demo\npkgver=1.0\nlicense=('MIT')\npackage() {\n  true\n}\n";
-            const QString withDeps = PackageInspector::injectDependsIntoPkgbuild(rawPb, rep.archDepends);
-            QVERIFY(withDeps.contains("depends=("));
-            QVERIFY(withDeps.contains("'glibc'"));
+            const QString rawSpec = "Name: demo\nVersion: 1.0\nLicense: MIT\n%description\nDemo\n";
+            const QString withDeps = PackageInspector::injectRequiresIntoRpmSpec(rawSpec, rep.rpmDepends);
+            QVERIFY(withDeps.contains("Requires:       glibc"));
         }
 
         // 2. SHA-256 verification (neutral -> verified -> mismatch).
@@ -1190,31 +999,13 @@ private slots:
         QVERIFY(!mismatch.verified);
         QVERIFY(mismatch.mismatch);
 
-        // 3. Built-in PKGBUILD linter.
+        // 3. Built-in Fedora RPM .spec linter.
         QTemporaryDir lintDir;
-        const QString badPb = lintDir.filePath("PKGBUILD");
-        write(badPb, "pkgname=bad\nExec=\"/opt/bad/app\" %%U\n");
-        const auto badLint = PackageInspector::lintArchPackage(badPb);
+        const QString badSpec = lintDir.filePath("bad.spec");
+        write(badSpec, "Name: bad\nExec=\"/opt/bad/app\" %%U\n");
+        const auto badLint = PackageInspector::lintRpmPackage(badSpec);
         QVERIFY(!badLint.ok);
         QVERIFY(!badLint.errors.isEmpty());
-        QVERIFY(!badLint.warnings.isEmpty());
-
-        // 4. Native Wayland flag toggle on .desktop files.
-        QTemporaryDir dfDir;
-        const QString dfPath = dfDir.filePath("demo.desktop");
-        write(dfPath, "[Desktop Entry]\nType=Application\nName=Demo\nExec=\"/opt/demo/app\" %U\nCategories=Utility;\n");
-        QVERIFY(!MenuManager::isWaylandFlagEnabled(dfPath));
-        const auto onRes = MenuManager::setWaylandFlag(dfPath, true, dfDir.path(), false);
-        QVERIFY2(onRes.ok, qPrintable(onRes.error));
-        QVERIFY(MenuManager::isWaylandFlagEnabled(dfPath));
-        QCOMPARE(MenuManager::parseDesktopFile(dfPath).value("Exec"),
-                 QString("\"/opt/demo/app\" --ozone-platform-hint=auto %U"));
-
-        const auto offRes = MenuManager::setWaylandFlag(dfPath, false, dfDir.path(), false);
-        QVERIFY2(offRes.ok, qPrintable(offRes.error));
-        QVERIFY(!MenuManager::isWaylandFlagEnabled(dfPath));
-        QCOMPARE(MenuManager::parseDesktopFile(dfPath).value("Exec"),
-                 QString("\"/opt/demo/app\" %U"));
     }
 
     void fedoraDnfCoprHistoryVersionlockAndFwupdParsers() {
@@ -1358,24 +1149,57 @@ private slots:
         const auto restoreCfg = qScopeGuard([&]() { qputenv("XDG_CONFIG_HOME", oldCfg); });
 
         {
-            Theme t(cfgDir.path());
-            t.setPreset("fedora-light");
-            QCOMPARE(t.preset(), QString("fedora-light"));
+            Theme t;
+            t.setPreset("fluent-light");
+            QCOMPARE(t.preset(), QString("fluent-light"));
             QCOMPARE(t.isDark(), false);
-            QCOMPARE(t.accent(), QString("#3c6eb4"));
+            QCOMPARE(t.accent(), QString("#0067c0"));
+            QVERIFY(QColor(t.bg()).lightness() > 200);
+            QVERIFY(QColor(t.surface()).lightness() > 200);
+            QVERIFY(QColor(t.card()).lightness() > 200);
+            QVERIFY(QColor(t.inputBg()).lightness() > 200);
+            QVERIFY(QColor(t.text()).lightness() < 60);
+            QVERIFY(QColor(t.dangerBg()).lightness() > 200);
+            QVERIFY(QColor(t.successBg()).lightness() > 200);
 
-            t.setPreset("catppuccin");
+            t.setPreset("dracula");
             QCOMPARE(t.isDark(), true);
-            QCOMPARE(t.accent(), QString("#89b4fa"));
+            QCOMPARE(t.accent(), QString("#bd93f9"));
+            QVERIFY(QColor(t.bg()).lightness() < 60);
+            QVERIFY(QColor(t.surface()).lightness() < 60);
+            QVERIFY(QColor(t.card()).lightness() < 60);
+            QVERIFY(QColor(t.inputBg()).lightness() < 60);
+            QVERIFY(QColor(t.text()).lightness() > 180);
 
-            t.setRadius(10);
-            QCOMPARE(t.radius(), 10);
+            // Light / dark switch toggles to fluent-light and restores previous dark preset
+            t.toggleDarkMode();
+            QCOMPARE(t.isDark(), false);
+            QCOMPARE(t.preset(), QString("fluent-light"));
+
+            t.toggleDarkMode();
+            QCOMPARE(t.isDark(), true);
+            QCOMPARE(t.preset(), QString("dracula"));
+
+            t.setRadius(12);
+            QCOMPARE(t.radius(), 12);
         }
 
         // Reload persisted theme config from XDG_CONFIG_HOME/parcel/theme.json
-        Theme reloaded(cfgDir.path());
-        QCOMPARE(reloaded.preset(), QString("catppuccin"));
-        QCOMPARE(reloaded.radius(), 10);
+        Theme reloaded;
+        QCOMPARE(reloaded.preset(), QString("dracula"));
+        QCOMPARE(reloaded.radius(), 12);
+
+        // Persisted light mode survives reload and remembers last dark preset
+        reloaded.setDarkMode(false);
+        QCOMPARE(reloaded.isDark(), false);
+        QCOMPARE(reloaded.preset(), QString("fluent-light"));
+
+        Theme reloadedLight;
+        QCOMPARE(reloadedLight.isDark(), false);
+        QCOMPARE(reloadedLight.preset(), QString("fluent-light"));
+        reloadedLight.toggleDarkMode();
+        QCOMPARE(reloadedLight.isDark(), true);
+        QCOMPARE(reloadedLight.preset(), QString("dracula"));
     }
 
     void menuManagerLaunchOptionsRoundTrip() {
@@ -1384,11 +1208,11 @@ private slots:
         write(dfPath, "[Desktop Entry]\nType=Application\nName=Demo\nExec=\"/opt/demo/app\" %U\nCategories=Utility;\n");
 
         const auto res = MenuManager::setLaunchOptions(
-            dfPath, "MOZ_ENABLE_WAYLAND=1 ELECTRON_OZONE_PLATFORM_HINT=auto", "--disable-gpu",
+            dfPath, "QT_SCALE_FACTOR=1.25 MESA_VK_DEVICE_SELECT=1", "--disable-gpu",
             dfDir.path(), false);
         QVERIFY2(res.ok, qPrintable(res.error));
         const auto parsed = MenuManager::parseDesktopFile(dfPath);
-        QVERIFY(parsed.value("Exec").startsWith("env MOZ_ENABLE_WAYLAND=1 ELECTRON_OZONE_PLATFORM_HINT=auto "));
+        QVERIFY(parsed.value("Exec").startsWith("env QT_SCALE_FACTOR=1.25 MESA_VK_DEVICE_SELECT=1 "));
         QVERIFY(parsed.value("Exec").contains("--disable-gpu"));
         QVERIFY(parsed.value("Exec").endsWith("%U"));
 
@@ -1442,6 +1266,408 @@ private slots:
         backend.setExplicitOnlyFilter(true);
         QCOMPARE(backend.installedApps().size(), 1);
         QCOMPARE(backend.installedApps().first().toMap().value("id").toString(), QString("repo:ripgrep"));
+    }
+
+    void developerModeDefaultsOffPersistsAndCoprCredentialsRoundTrip() {
+        QTemporaryDir dataDir;
+        QTemporaryDir homeDir;
+
+        // 1. Developer Mode defaults to OFF and remembers user toggle across restarts.
+        {
+            Backend b(dataDir.path(), false);
+            QCOMPARE(b.developerMode(), false);
+            b.setDeveloperMode(true);
+            QCOMPARE(b.developerMode(), true);
+        }
+        {
+            Backend reloaded(dataDir.path(), false);
+            QCOMPARE(reloaded.developerMode(), true);
+            reloaded.setDeveloperMode(false);
+            QCOMPARE(reloaded.developerMode(), false);
+        }
+        {
+            Backend reloadedOff(dataDir.path(), false);
+            QCOMPARE(reloadedOff.developerMode(), false);
+        }
+
+        // 2. Parse pasted ~/.config/copr block from copr.fedorainfracloud.org/api/
+        const QString iniBlock =
+            "[copr-cli]\n"
+            "login = abc123login\n"
+            "username = fedoradev\n"
+            "token = secret-token-xyz\n"
+            "copr_url = https://copr.fedorainfracloud.org/\n";
+        const CoprProfile parsed = CoprPublisher::parseCoprConfigText(iniBlock);
+        QVERIFY(parsed.hasCredentials());
+        QCOMPARE(parsed.username, QString("fedoradev"));
+        QCOMPARE(parsed.login, QString("abc123login"));
+        QCOMPARE(parsed.token, QString("secret-token-xyz"));
+        QCOMPARE(parsed.normalizedCoprUrl(), QString("https://copr.fedorainfracloud.org"));
+        QCOMPARE(CoprPublisher::basicAuthHeader(parsed),
+                 QByteArray("Basic ") + QByteArray("abc123login:secret-token-xyz").toBase64());
+
+        // 3. Save credentials -> writes mode 0600 ~/.config/copr + copr_profile.json + auto-loads on fresh dir
+        CoprProfile toSave = parsed;
+        toSave.defaultProject = "my-fedora-apps";
+        toSave.chroots = {"fedora-45-x86_64", "fedora-rawhide-x86_64"};
+        toSave.maintainerName = "Fedora Dev";
+        toSave.maintainerEmail = "dev@example.org";
+        QString err;
+        QVERIFY2(CoprPublisher::saveProfile(dataDir.path(), toSave, &err, homeDir.path()), qPrintable(err));
+
+        const QString coprIniPath = CoprPublisher::defaultCoprConfigPath(homeDir.path());
+        QVERIFY(QFileInfo::exists(coprIniPath));
+        const auto iniPerms = QFile::permissions(coprIniPath);
+        QVERIFY(iniPerms.testFlag(QFile::ReadOwner));
+        QVERIFY(iniPerms.testFlag(QFile::WriteOwner));
+        QVERIFY(!iniPerms.testFlag(QFile::ReadOther));
+
+        // Fresh Parcel dataDir auto-detects existing ~/.config/copr!
+        QTemporaryDir freshDataDir;
+        const CoprProfile autoDetected = CoprPublisher::loadProfile(freshDataDir.path(), homeDir.path());
+        QVERIFY(autoDetected.hasCredentials());
+        QCOMPARE(autoDetected.username, QString("fedoradev"));
+        QCOMPARE(autoDetected.token, QString("secret-token-xyz"));
+
+        // 4. Portable export & import round-trip
+        QTemporaryDir transferDir;
+        const QString backupFile = transferDir.filePath("copr-backup.json");
+        QVERIFY2(CoprPublisher::exportCredentialsBundle(toSave, backupFile, &err), qPrintable(err));
+        QVERIFY(!QFile::permissions(backupFile).testFlag(QFile::ReadOther));
+
+        QTemporaryDir home2;
+        QTemporaryDir data2;
+        const auto imported = CoprPublisher::importCredentialsBundle(backupFile, data2.path(), home2.path());
+        QVERIFY2(imported.ok, qPrintable(imported.error));
+        QCOMPARE(imported.profile.username, QString("fedoradev"));
+        QCOMPARE(imported.profile.defaultProject, QString("my-fedora-apps"));
+        QCOMPARE(imported.profile.chroots, QStringList({"fedora-45-x86_64", "fedora-rawhide-x86_64"}));
+        QVERIFY(QFileInfo::exists(CoprPublisher::defaultCoprConfigPath(home2.path())));
+    }
+
+    void flatpakBundleInspectionLocalExtractAndRpmConversion() {
+        // 1. Filename classification, local parsing, and arch validation
+        QCOMPARE(Parsers::classifyFilename("org.example.SuperApp-2.4.1.flatpak"), QString("flatpakbundle"));
+        QVERIFY(Parsers::isLinuxAssetName("org.example.SuperApp-2.4.1-x86_64.flatpak", "x86_64"));
+        QVERIFY(!Parsers::isLinuxAssetName("org.example.SuperApp-2.4.1-aarch64.flatpak", "x86_64"));
+
+        const auto parsed = Parsers::parseLocalPackageFile("/tmp/org.example.SuperApp-2.4.1.flatpak");
+        QVERIFY(parsed.valid);
+        QCOMPARE(parsed.kind, QString("flatpakbundle"));
+        QCOMPARE(parsed.name, QString("org.example.SuperApp"));
+        QCOMPARE(parsed.version, QString("2.4.1"));
+        QCOMPARE(parsed.id, QString("flatpak:org.example.SuperApp"));
+
+        // 2. .flatpakref inspection
+        QTemporaryDir refTmp;
+        const QString refPath = refTmp.filePath("org.gimp.GIMP.flatpakref");
+        write(refPath,
+              "[Flatpak Ref]\n"
+              "Title=GIMP\n"
+              "Name=org.gimp.GIMP\n"
+              "Branch=stable\n"
+              "Url=https://dl.flathub.org/repo/\n"
+              "RuntimeRepo=https://dl.flathub.org/repo/flathub.flatpakrepo\n"
+              "Comment=GNU Image Manipulation Program\n"
+              "Homepage=https://www.gimp.org\n");
+        const auto refMeta = PackageInspector::inspectFlatpakRef(refPath);
+        QVERIFY2(refMeta.valid, qPrintable(refMeta.error));
+        QVERIFY(refMeta.isRef);
+        QCOMPARE(refMeta.appId, QString("org.gimp.GIMP"));
+        QCOMPARE(refMeta.appName, QString("GIMP"));
+        QCOMPARE(refMeta.slug, QString("gimp"));
+        QCOMPARE(refMeta.branch, QString("stable"));
+        QCOMPARE(refMeta.homepage, QString("https://www.gimp.org"));
+
+        // 3. Real .flatpak bundle creation, inspection, local extraction, Backend discovery, and RPM build
+        const QString flatpakBin = QStandardPaths::findExecutable("flatpak");
+        if (flatpakBin.isEmpty())
+            return;
+
+        QTemporaryDir work;
+        const QString bdir = work.filePath("build");
+        const QString rdir = work.filePath("repo");
+        const QString dlDir = work.filePath("downloads");
+        QVERIFY(QDir().mkpath(bdir + "/files/bin"));
+        QVERIFY(QDir().mkpath(bdir + "/files/share/applications"));
+        QVERIFY(QDir().mkpath(bdir + "/files/share/icons/hicolor/scalable/apps"));
+        QVERIFY(QDir().mkpath(dlDir));
+
+        write(bdir + "/metadata",
+              "[Application]\n"
+              "name=org.example.SuperApp\n"
+              "runtime=org.freedesktop.Platform/x86_64/24.08\n"
+              "command=super-app\n");
+        const QString binPath = bdir + "/files/bin/super-app";
+        write(binPath, "#!/bin/sh\necho \"hello-from-superapp\"\n");
+        QFile::setPermissions(binPath, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner |
+                                           QFile::ReadGroup | QFile::ExeGroup | QFile::ReadOther | QFile::ExeOther);
+        write(bdir + "/files/share/applications/org.example.SuperApp.desktop",
+              "[Desktop Entry]\n"
+              "Name=Super App\n"
+              "Comment=Awesome Flatpak utility\n"
+              "Exec=super-app %U\n"
+              "Icon=org.example.SuperApp\n"
+              "Type=Application\n"
+              "Categories=Utility;\n");
+        write(bdir + "/files/share/icons/hicolor/scalable/apps/org.example.SuperApp.svg",
+              "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\"></svg>\n");
+
+        auto runOk = [&](const QString &prog, const QStringList &args) {
+            QProcess p;
+            p.setProcessChannelMode(QProcess::MergedChannels);
+            p.start(prog, args);
+            const bool fin = p.waitForFinished(30000);
+            if (!fin || p.exitCode() != 0)
+                qWarning("Command failed (%s %s): %s", qPrintable(prog), qPrintable(args.join(' ')),
+                         p.readAllStandardOutput().constData());
+            return fin && p.exitCode() == 0;
+        };
+
+        QVERIFY(runOk(flatpakBin, {"build-finish", bdir}));
+        QVERIFY(runOk(flatpakBin, {"build-export", rdir, bdir}));
+        const QString bundlePath = dlDir + "/org.example.SuperApp-2.4.1.flatpak";
+        QVERIFY(runOk(flatpakBin, {"build-bundle", "--runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo",
+                                   rdir, bundlePath, "org.example.SuperApp"}));
+
+        // 3a. Pure C++ header inspection
+        const auto meta = PackageInspector::inspectFlatpakBundle(bundlePath);
+        QVERIFY2(meta.valid, qPrintable(meta.error));
+        QVERIFY(!meta.isRef);
+        QCOMPARE(meta.appId, QString("org.example.SuperApp"));
+        QCOMPARE(meta.slug, QString("superapp"));
+        QCOMPARE(meta.version, QString("2.4.1"));
+        QCOMPARE(meta.command, QString("super-app"));
+        QCOMPARE(meta.runtime, QString("org.freedesktop.Platform/x86_64/24.08"));
+        QCOMPARE(meta.runtimeRepo, QString("https://dl.flathub.org/repo/flathub.flatpakrepo"));
+
+        // 3b. Local extraction to ~/.local/opt/<slug> + runnable wrapper + icon + desktop + clean uninstall
+        QTemporaryDir fakeHome;
+        const auto localOut = PackageInspector::installFlatpakLocal(
+            bundlePath, meta, true, QStringLiteral("Utility"), {}, fakeHome.path());
+        QVERIFY2(localOut.ok, qPrintable(localOut.error));
+        QVERIFY(QFileInfo::exists(localOut.installPath + "/bin/super-app"));
+        QVERIFY(QFileInfo::exists(localOut.symlinkPath));
+        QVERIFY(QFileInfo::exists(localOut.desktopPath));
+        QVERIFY(QFileInfo::exists(fakeHome.path() + "/.local/share/icons/hicolor/scalable/apps/org.example.SuperApp.svg"));
+
+        QProcess runProc;
+        runProc.start(localOut.symlinkPath, {});
+        QVERIFY(runProc.waitForFinished(5000));
+        QCOMPARE(runProc.exitCode(), 0);
+        QCOMPARE(QString::fromUtf8(runProc.readAllStandardOutput()).trimmed(), QString("hello-from-superapp"));
+
+        // Cleanup via uninstallLocalOptDir removes ~/.local/opt, CLI symlink, and user icon
+        const QStringList extraDfs = PackageInspector::uninstallLocalOptDir(meta.slug, localOut.installPath, fakeHome.path());
+        QVERIFY(extraDfs.contains("org.example.SuperApp.desktop"));
+        QVERIFY(!QDir(localOut.installPath).exists());
+        QVERIFY(!QFileInfo::exists(localOut.symlinkPath));
+        QVERIFY(!QFileInfo::exists(fakeHome.path() + "/.local/share/icons/hicolor/scalable/apps/org.example.SuperApp.svg"));
+
+        // 3c. Backend Downloads discovery, local inspection, and RPM .spec preview
+        QTemporaryDir dataDir;
+        Backend backend(dataDir.path(), false, nullptr, dlDir);
+        QCOMPARE(backend.downloadsCount(), 1);
+        const QVariantMap dlItem = backend.downloadPackages().first().toMap();
+        QCOMPARE(dlItem.value("kind").toString(), QString("flatpakbundle"));
+        QCOMPARE(dlItem.value("installable").toBool(), true);
+
+        backend.inspectLocalPackage(bundlePath);
+        QCOMPARE(backend.inspectedLocalInfo().value("valid").toBool(), true);
+        QCOMPARE(backend.inspectedLocalInfo().value("appId").toString(), QString("org.example.SuperApp"));
+
+        const QString spec = backend.previewSpecForItem(dlItem, QStringLiteral("flatpak_pkg"), QStringLiteral("Utility"));
+        QVERIFY(spec.contains("Name:           superapp"));
+        QVERIFY(spec.contains("Version:        2.4.1"));
+        QVERIFY(spec.contains("BuildRequires:  flatpak"));
+        QVERIFY(spec.contains("FLATPAK_USER_DIR="));
+
+        // 3d. Lint spec and build actual native Fedora RPM when rpmbuild is available
+        const QString rpmbuild = QStandardPaths::findExecutable("rpmbuild");
+        if (!rpmbuild.isEmpty()) {
+            const QString topDir = work.filePath("rpmbuild");
+            for (const QString &sub : {QStringLiteral("BUILD"), QStringLiteral("BUILDROOT"),
+                                       QStringLiteral("RPMS"), QStringLiteral("SOURCES"), QStringLiteral("SPECS")}) {
+                QVERIFY(QDir().mkpath(topDir + "/" + sub));
+            }
+            QVERIFY(QFile::copy(bundlePath, topDir + "/SOURCES/" + QFileInfo(bundlePath).fileName()));
+            const QString specFile = topDir + "/SPECS/superapp.spec";
+            write(specFile, spec.toUtf8());
+
+            const auto lint = PackageInspector::lintRpmPackage(specFile);
+            QVERIFY2(lint.ok, qPrintable(lint.errors.join("; ")));
+
+            QVERIFY(runOk(rpmbuild, {"-bb", "--define", "_topdir " + topDir, specFile}));
+            QString builtRpm;
+            QDirIterator it(topDir + "/RPMS", {"*.rpm"}, QDir::Files, QDirIterator::Subdirectories);
+            if (it.hasNext())
+                builtRpm = it.next();
+            QVERIFY(!builtRpm.isEmpty());
+
+            QProcess qpl;
+            qpl.start("rpm", {"-qpl", builtRpm});
+            QVERIFY(qpl.waitForFinished(5000));
+            const QString files = QString::fromUtf8(qpl.readAllStandardOutput());
+            QVERIFY(files.contains("/opt/superapp/bin/super-app"));
+            QVERIFY(files.contains("/usr/bin/superapp"));
+            QVERIFY(files.contains("/usr/share/applications/org.example.SuperApp.desktop"));
+            QVERIFY(files.contains("/usr/share/icons/hicolor/scalable/apps/org.example.SuperApp.svg"));
+
+            // 3e. End-to-end Backend conversion saves the completed .rpm into Downloads!
+            const QString fakeBin = work.filePath("fakebin");
+            QVERIFY(QDir().mkpath(fakeBin));
+            const QString sudoLog = work.filePath("sudo-args.txt");
+            const QString fakeSudo = fakeBin + "/sudo";
+            write(fakeSudo,
+                  "#!/bin/sh\n"
+                  "if [ \"$1\" = \"-n\" ] && [ \"$2\" = \"true\" ]; then exit 0; fi\n"
+                  "printf '%s\\n' \"$@\" > \"" + sudoLog.toUtf8() + "\"\n"
+                  "exit 0\n");
+            QFile::setPermissions(fakeSudo, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner |
+                                                QFile::ReadGroup | QFile::ExeGroup | QFile::ReadOther | QFile::ExeOther);
+
+            const QByteArray oldPath = qgetenv("PATH");
+            qputenv("PATH", fakeBin.toUtf8() + ":" + oldPath);
+            const auto restorePath = qScopeGuard([&]() { qputenv("PATH", oldPath); });
+
+            QSignalSpy opDone(&backend, &Backend::operationFinished);
+            backend.installAppWithOptions(dlItem, QStringLiteral("flatpak_pkg"), true, QStringLiteral("Utility"));
+            QTRY_COMPARE_WITH_TIMEOUT(opDone.count(), 1, 30000);
+
+            const QFileInfoList savedRpms = QDir(dlDir).entryInfoList({"superapp-2.4.1-*.rpm"}, QDir::Files);
+            QCOMPARE(savedRpms.size(), 1);
+            QVERIFY(savedRpms.first().size() > 0);
+            QVERIFY(backend.activityLog().contains("Saved converted RPM to Downloads:"));
+
+            QFile slf(sudoLog);
+            QVERIFY(slf.open(QIODevice::ReadOnly));
+            const QString capturedSudo = QString::fromUtf8(slf.readAll());
+            QVERIFY(capturedSudo.contains(savedRpms.first().absoluteFilePath()));
+        }
+    }
+
+    void discoverRelevanceCategoriesAndWebsiteDeepScan() {
+        // 1. Relevance filtering drops noisy Flathub fuzzy hits, tutorial blogs, -devel RPMs, and companion helper repos
+        SearchResult unrelatedFlatpak;
+        unrelatedFlatpak.source = "flatpak";
+        unrelatedFlatpak.kind = "flatpak";
+        unrelatedFlatpak.name = "dev.geopjr.Calligraphy";
+        unrelatedFlatpak.displayName = "Calligraphy";
+        unrelatedFlatpak.packageId = "dev.geopjr.Calligraphy";
+        unrelatedFlatpak.description = "Turn your text into ASCII banners";
+        QVERIFY(!Parsers::isSearchResultRelevant(unrelatedFlatpak, "artcraft"));
+
+        SearchResult realFlatpak;
+        realFlatpak.source = "flatpak";
+        realFlatpak.kind = "flatpak";
+        realFlatpak.name = "md.obsidian.Obsidian";
+        realFlatpak.displayName = "Obsidian";
+        realFlatpak.packageId = "md.obsidian.Obsidian";
+        realFlatpak.description = "Markdown knowledge base";
+        QVERIFY(Parsers::isSearchResultRelevant(realFlatpak, "obsidian"));
+
+        SearchResult tutorialBlog;
+        tutorialBlog.source = "web";
+        tutorialBlog.kind = "webpage";
+        tutorialBlog.displayName = "How to Extract tar.gz Files in Linux";
+        tutorialBlog.url = "https://linuxize.com/post/how-to-extract-tar-gz/";
+        tutorialBlog.description = "Learn how to extract artcraft tar.gz";
+        QVERIFY(!Parsers::isSearchResultRelevant(tutorialBlog, "artcraft"));
+
+        SearchResult clickbaitSite;
+        clickbaitSite.source = "web";
+        clickbaitSite.kind = "webpage";
+        clickbaitSite.displayName = "ArtCraft Launcher [OFFICIAL 2026]";
+        clickbaitSite.url = "https://artcraftlauncher.com/";
+        QVERIFY(!Parsers::isSearchResultRelevant(clickbaitSite, "artcraft"));
+
+        SearchResult officialSite;
+        officialSite.source = "web";
+        officialSite.kind = "webpage";
+        officialSite.displayName = "Linux Package Repositories - Flatpak, RPM";
+        officialSite.url = "https://getartcraft.com/linux";
+        officialSite.description = "Install ArtCraft on Linux";
+        QVERIFY(Parsers::isSearchResultRelevant(officialSite, "artcraft"));
+
+        SearchResult develRpm;
+        develRpm.source = "repo";
+        develRpm.kind = "repo";
+        develRpm.name = "artcraft-devel";
+        develRpm.displayName = "artcraft-devel";
+        QVERIFY(!Parsers::isSearchResultRelevant(develRpm, "artcraft"));
+        QVERIFY(Parsers::isSearchResultRelevant(develRpm, "artcraft devel"));
+
+        SearchResult helperRepo;
+        helperRepo.source = "github";
+        helperRepo.kind = "appimage";
+        helperRepo.name = "artcraft-skills";
+        helperRepo.repository = "someone/artcraft-skills";
+        QVERIFY(!Parsers::isSearchResultRelevant(helperRepo, "artcraft"));
+
+        // 2. Category classification
+        SearchResult directFlatpak;
+        directFlatpak.source = "web";
+        directFlatpak.kind = "flatpakbundle";
+        directFlatpak.assetName = "artcraft-0.41.1-linux-x86_64.flatpak";
+        directFlatpak.downloadUrl = "https://github.com/storytold/artcraft/releases/download/v0.41.1/artcraft-0.41.1-linux-x86_64.flatpak";
+        Parsers::evaluateAndRankSearchResult(directFlatpak, "artcraft", true, true, true);
+        QCOMPARE(directFlatpak.category, QString("flatpak"));
+        QCOMPARE(directFlatpak.categoryLabel, QString("Flatpak & Flathub"));
+
+        SearchResult directRpm = directFlatpak;
+        directRpm.kind = "rpm";
+        directRpm.assetName = "artcraft-0.41.1-linux-x86_64.rpm";
+        Parsers::evaluateAndRankSearchResult(directRpm, "artcraft", true, true, true);
+        QCOMPARE(directRpm.category, QString("native"));
+
+        SearchResult directAppImg = directFlatpak;
+        directAppImg.kind = "appimage";
+        directAppImg.assetName = "artcraft-0.41.1-linux-x86_64.AppImage";
+        Parsers::evaluateAndRankSearchResult(directAppImg, "artcraft", true, true, true);
+        QCOMPARE(directAppImg.category, QString("portable"));
+
+        // 3. Direct URL detection, subpage discovery, and embedded flatpak/flatpakref link extraction
+        QCOMPARE(Parsers::parseDirectWebUrl("getartcraft.com"), QString("https://getartcraft.com"));
+        QCOMPARE(Parsers::parseDirectWebUrl("https://getartcraft.com/download"), QString("https://getartcraft.com/download"));
+        QCOMPARE(Parsers::parseDirectWebUrl("artcraft"), QString());
+        QCOMPARE(Parsers::parseDirectWebUrl("storytold/artcraft"), QString());
+
+        const QString landingHtml =
+            "<a href=\"/download\">Download</a>"
+            "<a href=\"/linux\">Linux Repos</a>"
+            "<a href=\"/about\">About</a>"
+            "<code>flatpak install --user https://getartcraft.com/apps/pdfcraft/pdfcraft-oci.flatpakref</code>";
+        const QStringList subpages = Parsers::extractSubpageDownloadLinks(landingHtml, "https://getartcraft.com/", 3);
+        QVERIFY(subpages.contains("https://getartcraft.com/download"));
+        QVERIFY(subpages.contains("https://getartcraft.com/linux"));
+        QVERIFY(!subpages.contains("https://getartcraft.com/about"));
+
+        const auto embeddedLinks = Parsers::parseWebpageLinuxDownloads(landingHtml, "https://getartcraft.com/linux", "x86_64");
+        QCOMPARE(embeddedLinks.size(), 1);
+        QCOMPARE(embeddedLinks[0].kind, QString("flatpakref"));
+        QCOMPARE(embeddedLinks[0].downloadUrl, QString("https://getartcraft.com/apps/pdfcraft/pdfcraft-oci.flatpakref"));
+
+        // 4. Multi-format GitHub release asset surfacing (1 best asset per format: rpm, flatpakbundle, appimage, deb)
+        const QByteArray multiRelJson =
+            "{\"tag_name\":\"v0.41.1\","
+            "\"html_url\":\"https://github.com/storytold/artcraft/releases/tag/v0.41.1\","
+            "\"assets\":["
+            "{\"name\":\"artcraft-0.41.1-linux-x86_64.rpm\",\"browser_download_url\":\"https://example.com/a.rpm\",\"size\":50000000},"
+            "{\"name\":\"artcraft-0.41.1-linux-x86_64.flatpak\",\"browser_download_url\":\"https://example.com/a.flatpak\",\"size\":60000000},"
+            "{\"name\":\"artcraft-0.41.1-linux-x86_64.AppImage\",\"browser_download_url\":\"https://example.com/a.AppImage\",\"size\":55000000},"
+            "{\"name\":\"artcraft-0.41.1-linux-x86_64.deb\",\"browser_download_url\":\"https://example.com/a.deb\",\"size\":48000000},"
+            "{\"name\":\"artcraft-0.41.1-linux-aarch64.flatpak\",\"browser_download_url\":\"https://example.com/arm.flatpak\",\"size\":60000000}"
+            "]}";
+        const auto multiAssets = Parsers::parseGithubReleaseAssets(
+            multiRelJson, "storytold/artcraft", "artcraft", "Crafting engine", 40000, "x86_64");
+        QCOMPARE(multiAssets.size(), 4);
+        QStringList kinds;
+        for (const auto &a : multiAssets)
+            kinds.append(a.kind);
+        QVERIFY(kinds.contains("rpm"));
+        QVERIFY(kinds.contains("flatpakbundle"));
+        QVERIFY(kinds.contains("appimage"));
+        QVERIFY(kinds.contains("deb"));
     }
 
 private:

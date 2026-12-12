@@ -64,13 +64,23 @@ struct RpmMetadata {
     QVariantMap toVariantMap() const;
 };
 
-struct AurExportResult {
-    bool ok = false;
-    QString exportDir;
-    QString pkgbuildPath;
-    QString srcinfoPath;
-    QString readmePath;
-    QString aurPkgName;
+struct FlatpakMetadata {
+    bool valid = false;
+    bool isRef = false;
+    bool isRuntime = false;
+    QString appId;
+    QString appName;
+    QString slug;
+    QString version;
+    QString branch;
+    QString architecture;
+    QString runtime;
+    QString command;
+    QString summary;
+    QString homepage;
+    QString runtimeRepo;
+    QString refUrl;
+    QString ref;
     QString error;
 
     QVariantMap toVariantMap() const;
@@ -80,7 +90,7 @@ struct ElfDependencyReport {
     bool scanned = false;
     int elfFileCount = 0;
     QStringList neededSonames;
-    QStringList archDepends;
+    QStringList rpmDepends;
     QStringList missingLibraries;
 
     QVariantMap toVariantMap() const;
@@ -100,7 +110,7 @@ struct ChecksumResult {
 
 struct LintReport {
     bool ok = false;
-    bool namcapAvailable = false;
+    bool rpmlintAvailable = false;
     QStringList errors;
     QStringList warnings;
     QStringList info;
@@ -147,6 +157,12 @@ DebMetadata inspectDeb(const QString &debPath);
 // Inspects a Fedora/RPM .rpm package using bsdtar.
 RpmMetadata inspectRpm(const QString &rpmPath);
 
+// Inspects a single-file Flatpak bundle (.flatpak) directly from its GVariant header.
+FlatpakMetadata inspectFlatpakBundle(const QString &flatpakPath);
+
+// Inspects a Flatpak reference file (.flatpakref) INI descriptor.
+FlatpakMetadata inspectFlatpakRef(const QString &refPath);
+
 // Extracts the best PNG/SVG icon from an AppImage into ~/.local/share/icons/hicolor/... and returns icon name or empty.
 QString extractAppImageIcon(const QString &appImagePath, const QString &slug, const QString &homeDir = {});
 
@@ -174,43 +190,13 @@ LocalInstallOutcome installRpmLocal(const QString &rpmPath,
                                     const LogCallback &onLog = {},
                                     const QString &homeDir = {});
 
-// Generates an Arch Linux PKGBUILD for converting a Linux archive into a native Arch package.
-QString generatePkgbuildFromArchive(const QString &archiveFilename,
-                                    const ArchiveMetadata &meta,
-                                    const QString &menuCategory = QStringLiteral("Auto (Recommended)"),
-                                    const QString &sourceUrl = {},
-                                    const QString &sha256 = {});
-
-// Generates an Arch Linux PKGBUILD for converting a Debian/Ubuntu .deb into a native Arch package.
-QString generatePkgbuildFromDeb(const QString &debFilename,
-                                const DebMetadata &meta,
-                                const QString &sourceUrl = {},
-                                const QString &sha256 = {});
-
-// Generates an Arch Linux PKGBUILD for converting a Fedora/RPM .rpm into a native Arch package.
-QString generatePkgbuildFromRpm(const QString &rpmFilename,
-                                const RpmMetadata &meta,
-                                const QString &sourceUrl = {},
-                                const QString &sha256 = {});
-
-// Generates an Arch Linux PKGBUILD for converting an AppImage into a native Arch package.
-QString generatePkgbuildFromAppImage(const QString &appImageFilename,
-                                     const QString &slug,
-                                     const QString &displayName,
-                                     const QString &version,
-                                     const QString &summary,
-                                     const QString &homepage = {},
-                                     const QString &menuCategory = QStringLiteral("Auto (Recommended)"),
-                                     const QString &sourceUrl = {},
-                                     const QString &sha256 = {});
-
-// Exports a verified converted Arch package's PKGBUILD + .SRCINFO + publishing guide for the AUR.
-AurExportResult exportAurPackage(const QString &pkgbuildDir,
-                                 const QString &exportRoot,
-                                 const QString &pkgName,
-                                 const QString &downloadUrl = {},
-                                 const QString &homepageUrl = {},
-                                 const QString &maintainerHeader = {});
+// Extracts a Flatpak bundle (.flatpak) or ref locally into ~/.local/opt/<slug> with wrapper script, icons, and launcher entries.
+LocalInstallOutcome installFlatpakLocal(const QString &flatpakPath,
+                                        const FlatpakMetadata &meta,
+                                        bool addToMenu,
+                                        const QString &menuCategory,
+                                        const LogCallback &onLog = {},
+                                        const QString &homeDir = {});
 
 // Generates a Fedora RPM .spec for converting a Linux archive into a native RPM package.
 QString generateRpmSpecFromArchive(const QString &archiveFilename,
@@ -233,24 +219,24 @@ QString generateRpmSpecFromAppImage(const QString &appImageFilename,
                                     const QString &menuCategory = QStringLiteral("Auto (Recommended)"),
                                     const QString &sourceUrl = {});
 
+// Generates a Fedora RPM .spec for converting a .flatpak bundle or .flatpakref into a native RPM package.
+QString generateRpmSpecFromFlatpak(const QString &flatpakFilename,
+                                   const FlatpakMetadata &meta,
+                                   const QString &menuCategory = QStringLiteral("Auto (Recommended)"),
+                                   const QString &sourceUrl = {});
+
 // Injects or updates Requires: lines inside a Fedora RPM .spec string.
 QString injectRequiresIntoRpmSpec(const QString &specText, const QStringList &reqList);
 
 // Lints a Fedora RPM .spec and/or built .rpm using built-in checks + rpmlint (when installed).
 LintReport lintRpmPackage(const QString &specPath, const QString &builtRpmPath = {});
 
-// Scans ELF binaries in an extracted package root using readelf + ldconfig + rpm -qf (or pacman -Qo)
-// to resolve package dependencies and detect any missing shared libraries.
+// Scans ELF binaries in an extracted package root using readelf + ldconfig + rpm -qf
+// to resolve RPM package dependencies and detect any missing shared libraries.
 ElfDependencyReport detectElfDependencies(const QString &rootDir);
-
-// Injects or updates the depends=(...) array inside a PKGBUILD string.
-QString injectDependsIntoPkgbuild(const QString &pkgbuildText, const QStringList &depends);
 
 // Computes SHA-256 of filePath and auto-verifies against expectedHex or sibling .sha256 / SHA256SUMS files.
 ChecksumResult verifyFileSha256(const QString &filePath, const QString &expectedHex = {});
-
-// Lints a PKGBUILD and/or built .pkg.tar.* using built-in checks + namcap (when installed).
-LintReport lintArchPackage(const QString &pkgbuildPath, const QString &builtPkgPath = {});
 
 // Safe cleanup helpers for local installs (~/.local/opt, ~/.local/bin symlinks, user hicolor icons).
 void cleanupUserIcons(const QString &slug, const QString &homeDir = {}, const LogCallback &onLog = {});

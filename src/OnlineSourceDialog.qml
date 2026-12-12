@@ -1,15 +1,15 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.Material
 import QtQuick.Layouts
+import "modernrust"
 
 Dialog {
     id: dialog
     modal: true
     dim: true
-    width: Math.min(parent ? parent.width - 48 : 500, 500)
+    padding: 0
+    width: Math.min(parent ? parent.width - 48 : 520, 520)
     closePolicy: Popup.CloseOnEscape
-    Material.roundedScale: theme.radius
 
     property string targetId: ""
     property string appName: ""
@@ -21,51 +21,41 @@ Dialog {
             return
         targetId = app.id
         appName = app.displayName || app.name || ""
-        sourceField.text = app.updateFeedUrl
-                           || app.githubRepo
-                           || (app.aurPkgbase ? ("aur:" + app.aurPkgbase) : "")
-                           || app.url
-                           || ""
+        sourceField.text = app.updateFeedUrl || app.githubRepo || app.url || ""
         open()
         sourceField.forceActiveFocus()
         sourceField.selectAll()
     }
 
-    background: Rectangle {
-        radius: theme.radius
-        color: "#16161c"
-        border.color: "#2e2e3b"
-        border.width: 1
+    background: Rectangle { color: "transparent"; radius: theme.radiusLg }
+
+    Overlay.modal: Rectangle {
+        color: theme.scrim
     }
 
-    contentItem: ColumnLayout {
-        spacing: 12
+    contentItem: PromptCard {
+        title: qsTr("Online Update Source")
+        subtitle: dialog.appName
+        iconName: "external_link"
+        role: "info"
+        onCloseRequested: dialog.close()
 
         Label {
             Layout.fillWidth: true
-            text: qsTr("Online Update Source for %1").arg(dialog.appName)
-            color: "#f4f4f8"
-            font.pixelSize: 16
-            font.weight: Font.DemiBold
-            wrapMode: Text.Wrap
-        }
-
-        Label {
-            Layout.fillWidth: true
-            text: qsTr("Enter a source to check for newer releases:\n• Download page, latest-linux.yml feed, or direct file URL (https://…)\n• GitHub repository (owner/repo or https://github.com/owner/repo)\n• Arch AUR package (aur:package-name)\n• Leave blank to reset and auto-detect online sources")
-            color: "#a4a4b8"
+            text: qsTr("Enter an upstream source to check for newer releases:\n• Download page, latest-linux.yml feed, or direct file URL (https://…)\n• GitHub repository (owner/repo or https://github.com/owner/repo)\n• Leave blank to reset and auto-detect online sources")
+            color: theme.textMuted
             font.pixelSize: 12
-            wrapMode: Text.Wrap
-            lineHeight: 1.35
+            wrapMode: Text.WordWrap
+            lineHeight: 1.4
         }
 
         Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: 40
-            radius: theme.radius
-            color: "#0e0e10"
-            border.color: sourceField.activeFocus ? theme.accent : "#2c2c37"
-            border.width: 1
+            radius: theme.radiusMd
+            color: theme.inputBg
+            border.color: sourceField.activeFocus ? theme.accent : theme.inputBorder
+            border.width: sourceField.activeFocus ? 2 : 1
 
             MouseArea {
                 anchors.fill: parent
@@ -83,8 +73,8 @@ Dialog {
                     anchors.fill: parent
                     verticalAlignment: Text.AlignVCenter
                     visible: sourceField.text.length === 0
-                    text: qsTr("https://…, owner/repo, or aur:package")
-                    color: "#6e6e80"
+                    text: qsTr("https://… or owner/repo")
+                    color: theme.textFaint
                     font.pixelSize: 13
                     elide: Text.ElideRight
                 }
@@ -93,7 +83,7 @@ Dialog {
                     id: sourceField
                     anchors.fill: parent
                     verticalAlignment: TextInput.AlignVCenter
-                    color: "#f4f4f8"
+                    color: theme.text
                     selectionColor: theme.accent
                     selectedTextColor: theme.accentForeground
                     font.pixelSize: 13
@@ -115,54 +105,18 @@ Dialog {
 
             Item { Layout.fillWidth: true }
 
-            Rectangle {
-                implicitWidth: cancelLbl.implicitWidth + 24
-                implicitHeight: 34
-                radius: theme.radius
-                color: cancelMouse.containsMouse ? "#262632" : "#1e1e27"
-                border.color: "#30303e"
-                border.width: 1
-
-                Label {
-                    id: cancelLbl
-                    anchors.centerIn: parent
-                    text: qsTr("Cancel")
-                    color: "#d0d0de"
-                    font.pixelSize: 13
-                }
-
-                MouseArea {
-                    id: cancelMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: dialog.close()
-                }
+            ModernButton {
+                text: qsTr("Cancel")
+                variant: "outline"
+                onClicked: dialog.close()
             }
 
-            Rectangle {
-                implicitWidth: saveLbl.implicitWidth + 24
-                implicitHeight: 34
-                radius: theme.radius
-                color: theme.accent
-                opacity: saveMouse.containsMouse ? 0.9 : 1.0
-
-                Label {
-                    id: saveLbl
-                    anchors.centerIn: parent
-                    text: qsTr("Save & Check")
-                    color: theme.accentForeground
-                    font.pixelSize: 13
-                    font.weight: Font.DemiBold
-                }
-
-                MouseArea {
-                    id: saveMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: sourceField.accepted()
-                }
+            ModernButton {
+                text: qsTr("Save & Check")
+                variant: "filled"
+                role: "primary"
+                iconName: "check"
+                onClicked: sourceField.accepted()
             }
         }
     }

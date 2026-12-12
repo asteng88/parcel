@@ -10,6 +10,8 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QHttpMultiPart>
+#include <QHttpPart>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -130,6 +132,9 @@ Backend::Backend(const QString &dataDir, bool autoReconcile, QObject *parent, co
     m_asyncQueries = autoReconcile && qEnvironmentVariable("QT_QPA_PLATFORM") != "offscreen";
     m_cachedFlatpakAvailable = !QStandardPaths::findExecutable("flatpak").isEmpty();
     m_cachedFwupdAvailable = FedoraTools::isFwupdAvailable();
+    m_cachedHasDnf = !FedoraTools::findDnfBinary().isEmpty();
+    m_cachedHasBsdtar = !QStandardPaths::findExecutable("bsdtar").isEmpty();
+    m_cachedHasRpmbuild = !QStandardPaths::findExecutable("rpmbuild").isEmpty();
     m_cachedFedoraVersion = FedoraTools::fedoraReleaseVersion();
 
     if (!downloadsDir.isEmpty()) {
@@ -148,7 +153,9 @@ Backend::Backend(const QString &dataDir, bool autoReconcile, QObject *parent, co
     if (!m_manifest.load(&loadError))
         setError(loadError);
     loadSettings();
-    m_aurProfile = AurPublisher::loadProfile(m_manifest.dataDir());
+    m_coprProfile = CoprPublisher::loadProfile(m_manifest.dataDir());
+    if (m_coprProfile.chroots.isEmpty())
+        m_coprProfile.chroots = CoprPublisher::defaultChrootsForFedora(m_cachedFedoraVersion);
 
     m_downloadsDebounce.setSingleShot(true);
     m_downloadsDebounce.setInterval(250);
@@ -161,8 +168,8 @@ Backend::Backend(const QString &dataDir, bool autoReconcile, QObject *parent, co
 
     if (autoReconcile) {
         if (m_asyncQueries) {
-            // Defer system reconciliation so the GUI window renders immediately without blocking startup.
-            refreshDownloads();
+            // Defer Downloads scan and system reconciliation so the GUI window opens immediately.
+            QTimer::singleShot(0, this, &Backend::refreshDownloads);
             QTimer::singleShot(50, this, &Backend::reconcileSystemState);
         } else {
             reconcileSystemState();
@@ -266,11 +273,6 @@ void Backend::loadSettings() {
         return;
 
     const QJsonObject root = doc.object();
-    m_aurCleanBuild = root.value("aurCleanBuild").toBool(false);
-    m_aurSkipDiff = root.value("aurSkipDiff").toBool(true);
-    m_aurSkipEdit = root.value("aurSkipEdit").toBool(true);
-    m_aurSkipUpgradeMenu = root.value("aurSkipUpgradeMenu").toBool(true);
-    m_aurKeepMakeDeps = root.value("aurKeepMakeDeps").toBool(true);
     m_plainTextLog = root.value("plainTextLog").toBool(true);
     m_autoCheckUpdates = root.value("autoCheckUpdates").toBool(true);
     m_desktopNotifications = root.value("desktopNotifications").toBool(true);
@@ -279,6 +281,7 @@ void Backend::loadSettings() {
     m_skipAppImageUpdates = root.value("skipAppImageUpdates").toBool(false);
     m_dnfBestAvailable = root.value("dnfBestAvailable").toBool(true);
     m_dnfSkipBroken = root.value("dnfSkipBroken").toBool(false);
+    m_developerMode = root.value("developerMode").toBool(false);
 
     if (!m_customDownloadsDir) {
         const QString savedDl = root.value("downloadsDir").toString().trimmed();
@@ -307,11 +310,6 @@ void Backend::saveSettings() const {
 
     QJsonObject root;
     root["version"] = 3;
-    root["aurCleanBuild"] = m_aurCleanBuild;
-    root["aurSkipDiff"] = m_aurSkipDiff;
-    root["aurSkipEdit"] = m_aurSkipEdit;
-    root["aurSkipUpgradeMenu"] = m_aurSkipUpgradeMenu;
-    root["aurKeepMakeDeps"] = m_aurKeepMakeDeps;
     root["plainTextLog"] = m_plainTextLog;
     root["autoCheckUpdates"] = m_autoCheckUpdates;
     root["desktopNotifications"] = m_desktopNotifications;
@@ -320,6 +318,7 @@ void Backend::saveSettings() const {
     root["skipAppImageUpdates"] = m_skipAppImageUpdates;
     root["dnfBestAvailable"] = m_dnfBestAvailable;
     root["dnfSkipBroken"] = m_dnfSkipBroken;
+    root["developerMode"] = m_developerMode;
     if (!m_downloadsDir.isEmpty())
         root["downloadsDir"] = m_downloadsDir;
     QJsonArray srcArr;
@@ -350,116 +349,67 @@ QStringList Backend::buildDnfArgs(const QString &action, const QStringList &targ
     return args;
 }
 
-QStringList Backend::buildYayArgs(const QString &pkgName, bool isInstall, bool useAskpass) const {
-    QStringList args;
-    if (useAskpass)
-        args << "--sudoflags" << "-A";
-    args << "-S" << "--noconfirm";
-    if (isInstall)
-        args << "--needed";
-    args << "--answerclean" << (m_aurCleanBuild ? "All" : "None");
-    if (m_aurSkipDiff)
-        args << "--answerdiff" << "None";
-    if (m_aurSkipEdit)
-        args << "--answeredit" << "None";
-    if (m_aurSkipUpgradeMenu)
-        args << "--answerupgrade" << "None";
-    args << (m_aurKeepMakeDeps ? "--noremovemake" : "--removemake");
-    if (m_plainTextLog)
-        args << "--color" << "never";
-    args << "--" << ("aur/" + pkgName);
-    return args;
-}
-
-void Backend::setAurCleanBuild(bool enabled) {
-    if (m_aurCleanBuild == enabled) return;
-    m_aurCleanBuild = enabled;
-    saveSettings();
-    emit aurOptionsChanged();
-}
-
-void Backend::setAurSkipDiff(bool enabled) {
-    if (m_aurSkipDiff == enabled) return;
-    m_aurSkipDiff = enabled;
-    saveSettings();
-    emit aurOptionsChanged();
-}
-
-void Backend::setAurSkipEdit(bool enabled) {
-    if (m_aurSkipEdit == enabled) return;
-    m_aurSkipEdit = enabled;
-    saveSettings();
-    emit aurOptionsChanged();
-}
-
-void Backend::setAurSkipUpgradeMenu(bool enabled) {
-    if (m_aurSkipUpgradeMenu == enabled) return;
-    m_aurSkipUpgradeMenu = enabled;
-    saveSettings();
-    emit aurOptionsChanged();
-}
-
-void Backend::setAurKeepMakeDeps(bool enabled) {
-    if (m_aurKeepMakeDeps == enabled) return;
-    m_aurKeepMakeDeps = enabled;
-    saveSettings();
-    emit aurOptionsChanged();
-}
-
 void Backend::setPlainTextLog(bool enabled) {
     if (m_plainTextLog == enabled) return;
     m_plainTextLog = enabled;
     saveSettings();
-    emit aurOptionsChanged();
+    emit optionsChanged();
 }
 
 void Backend::setAutoCheckUpdates(bool enabled) {
     if (m_autoCheckUpdates == enabled) return;
     m_autoCheckUpdates = enabled;
     saveSettings();
-    emit aurOptionsChanged();
+    emit optionsChanged();
 }
 
 void Backend::setDesktopNotifications(bool enabled) {
     if (m_desktopNotifications == enabled) return;
     m_desktopNotifications = enabled;
     saveSettings();
-    emit aurOptionsChanged();
+    emit optionsChanged();
 }
 
 void Backend::setDefaultAddToMenu(bool enabled) {
     if (m_defaultAddToMenu == enabled) return;
     m_defaultAddToMenu = enabled;
     saveSettings();
-    emit aurOptionsChanged();
+    emit optionsChanged();
 }
 
 void Backend::setSkipFlatpakUpdates(bool enabled) {
     if (m_skipFlatpakUpdates == enabled) return;
     m_skipFlatpakUpdates = enabled;
     saveSettings();
-    emit aurOptionsChanged();
+    emit optionsChanged();
 }
 
 void Backend::setSkipAppImageUpdates(bool enabled) {
     if (m_skipAppImageUpdates == enabled) return;
     m_skipAppImageUpdates = enabled;
     saveSettings();
-    emit aurOptionsChanged();
+    emit optionsChanged();
 }
 
 void Backend::setDnfBestAvailable(bool enabled) {
     if (m_dnfBestAvailable == enabled) return;
     m_dnfBestAvailable = enabled;
     saveSettings();
-    emit aurOptionsChanged();
+    emit optionsChanged();
 }
 
 void Backend::setDnfSkipBroken(bool enabled) {
     if (m_dnfSkipBroken == enabled) return;
     m_dnfSkipBroken = enabled;
     saveSettings();
-    emit aurOptionsChanged();
+    emit optionsChanged();
+}
+
+void Backend::setDeveloperMode(bool enabled) {
+    if (m_developerMode == enabled) return;
+    m_developerMode = enabled;
+    saveSettings();
+    emit optionsChanged();
 }
 
 void Backend::setExplicitOnlyFilter(bool enabled) {
@@ -468,16 +418,10 @@ void Backend::setExplicitOnlyFilter(bool enabled) {
     notifyInstalledAppsChanged();
 }
 
-void Backend::resetAurOptions() {
-    const bool changed = m_aurCleanBuild != false || !m_aurSkipDiff || !m_aurSkipEdit ||
-                         !m_aurSkipUpgradeMenu || !m_aurKeepMakeDeps || !m_plainTextLog ||
-                         !m_autoCheckUpdates || !m_desktopNotifications || !m_defaultAddToMenu ||
-                         m_skipFlatpakUpdates || m_skipAppImageUpdates || !m_dnfBestAvailable || m_dnfSkipBroken;
-    m_aurCleanBuild = false;
-    m_aurSkipDiff = true;
-    m_aurSkipEdit = true;
-    m_aurSkipUpgradeMenu = true;
-    m_aurKeepMakeDeps = true;
+void Backend::resetOptions() {
+    const bool changed = !m_plainTextLog || !m_autoCheckUpdates || !m_desktopNotifications ||
+                         !m_defaultAddToMenu || m_skipFlatpakUpdates || m_skipAppImageUpdates ||
+                         !m_dnfBestAvailable || m_dnfSkipBroken || m_developerMode;
     m_plainTextLog = true;
     m_autoCheckUpdates = true;
     m_desktopNotifications = true;
@@ -486,9 +430,10 @@ void Backend::resetAurOptions() {
     m_skipAppImageUpdates = false;
     m_dnfBestAvailable = true;
     m_dnfSkipBroken = false;
+    m_developerMode = false;
     saveSettings();
     if (changed)
-        emit aurOptionsChanged();
+        emit optionsChanged();
 }
 
 void Backend::setSourceFilter(const QString &source) {
@@ -500,6 +445,16 @@ void Backend::setSourceFilter(const QString &source) {
     emit sourceFilterChanged();
     if (!m_searchQuery.isEmpty() || m_sourceFilter == "downloads")
         search(m_searchQuery, m_sourceFilter);
+}
+
+void Backend::setCategoryFilter(const QString &category) {
+    static const QSet<QString> kValid = {"all", "downloads", "native", "flatpak", "portable", "websites", "unavailable"};
+    const QString normalized = kValid.contains(category) ? category : QStringLiteral("all");
+    if (normalized == m_categoryFilter)
+        return;
+    m_categoryFilter = normalized;
+    emit categoryFilterChanged();
+    applyCategoryFilterToSearchCache();
 }
 
 void Backend::toggleSearchSource(const QString &source) {
@@ -574,7 +529,7 @@ void Backend::setBusy(bool busy, const QString &action, double progress, const Q
     emit busyChanged();
 }
 
-void Backend::consumeProcessOutput(const QString &chunk, bool isAur) {
+void Backend::consumeProcessOutput(const QString &chunk, bool isBuild) {
     if (chunk.isEmpty())
         return;
     appendLog(chunk);
@@ -590,7 +545,7 @@ void Backend::consumeProcessOutput(const QString &chunk, bool isAur) {
         const QString line = m_processLineBuffer.left(splitAt);
         m_processLineBuffer.remove(0, splitAt + 1);
 
-        const auto update = Parsers::parseOperationProgress(line, isAur, m_busyProgress);
+        const auto update = Parsers::parseOperationProgress(line, isBuild, m_busyProgress);
         if (!update.matched)
             continue;
         if (update.progress >= 0.0) {
@@ -655,8 +610,9 @@ void Backend::launchApp(const QString &id) {
         }
     }
 
-    // 2. Flatpak launch.
-    if (app.source == "flatpak" || app.kind == "flatpak") {
+    // 2. Flatpak launch (only for native Flatpak runtime installs, not converted RPM or local extractions).
+    if ((app.source == "flatpak" || app.kind == "flatpak") &&
+        app.installMode != "flatpak_pkg" && app.installMode != "flatpak_local") {
         const QString flatpak = QStandardPaths::findExecutable("flatpak");
         const QString fpId = app.packageId.isEmpty() ? app.name : app.packageId;
         if (!flatpak.isEmpty() && !fpId.isEmpty() && QProcess::startDetached(flatpak, {"run", fpId})) {
@@ -711,9 +667,24 @@ void Backend::refreshDownloads() {
     if (QDir(m_downloadsDir).exists() && !m_downloadsWatcher.directories().contains(m_downloadsDir))
         m_downloadsWatcher.addPath(m_downloadsDir);
 
-    QVariantList items;
-    QDir dir(m_downloadsDir);
-    if (dir.exists()) {
+    const QString downloadsDir = m_downloadsDir;
+    QHash<QString, ParcelApp> trackedById;
+    const auto &apps = m_manifest.apps();
+    trackedById.reserve(apps.size());
+    for (const auto &app : apps)
+        trackedById.insert(app.id, app);
+    const QHash<QString, QString> systemPackages = m_systemPackages;
+    const QHash<QString, FlatpakInstalledEntry> systemFlatpaks = m_systemFlatpaks;
+    const bool hasDnf = m_cachedHasDnf;
+    const bool hasBsdtar = m_cachedHasBsdtar;
+    const bool hasRpmbuild = m_cachedHasRpmbuild;
+
+    auto collect = [downloadsDir, trackedById, systemPackages, systemFlatpaks, hasDnf, hasBsdtar, hasRpmbuild]() -> QVariantList {
+        QVariantList items;
+        QDir dir(downloadsDir);
+        if (!dir.exists())
+            return items;
+
         QFileInfoList candidates;
         const QFileInfoList topEntries = dir.entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::Readable);
         for (const QFileInfo &entry : topEntries) {
@@ -733,32 +704,39 @@ void Backend::refreshDownloads() {
             return a.lastModified() > b.lastModified();
         });
 
-        const bool hasDnf = !FedoraTools::findDnfBinary().isEmpty();
-        const bool hasBsdtar = !QStandardPaths::findExecutable("bsdtar").isEmpty();
-        const bool hasRpmbuild = !QStandardPaths::findExecutable("rpmbuild").isEmpty();
-
         for (const QFileInfo &fi : candidates) {
             const auto info = Parsers::parseLocalPackageFile(fi.absoluteFilePath());
             if (!info.valid)
                 continue;
 
-            auto tracked = m_manifest.find(info.id);
-            if (!tracked.has_value() && (info.kind == "archive" || info.kind == "deb" || info.kind == "rpm" || info.kind == "appimage"))
-                tracked = m_manifest.find("repo:" + info.name);
+            auto itTracked = trackedById.constFind(info.id);
+            if (itTracked == trackedById.cend() && (info.kind == "archive" || info.kind == "deb" || info.kind == "rpm" || info.kind == "appimage"))
+                itTracked = trackedById.constFind("repo:" + info.name);
+            if (itTracked == trackedById.cend() && (info.kind == "flatpakbundle" || info.kind == "flatpakref")) {
+                const QString fpSlug = Parsers::sanitizeSlug(info.name.section('.', -1));
+                itTracked = trackedById.constFind("flatpakpkg:" + fpSlug);
+                if (itTracked == trackedById.cend())
+                    itTracked = trackedById.constFind("flatpaklocal:" + fpSlug);
+            }
 
-            const bool installedByParcel = tracked.has_value() && !tracked->missingFromSystem;
+            const bool hasTracked = (itTracked != trackedById.cend());
+            const bool installedByParcel = hasTracked && !itTracked->missingFromSystem;
             const bool installedOnSystem = (info.kind == "rpm" || info.kind == "pkg")
-                                               ? m_systemPackages.contains(info.name)
-                                               : (installedByParcel || m_systemPackages.contains(info.name));
-            const QString installedVer = tracked.has_value()
-                                             ? tracked->installedVersion
-                                             : (m_systemPackages.contains(info.name) ? m_systemPackages.value(info.name) : QString());
+                                               ? systemPackages.contains(info.name)
+                                               : (info.kind == "flatpakbundle" || info.kind == "flatpakref")
+                                                     ? (installedByParcel || systemFlatpaks.contains(info.name))
+                                                     : (installedByParcel || systemPackages.contains(info.name));
+            const QString installedVer = hasTracked
+                                             ? itTracked->installedVersion
+                                             : (systemFlatpaks.contains(info.name)
+                                                    ? systemFlatpaks.value(info.name).version
+                                                    : (systemPackages.contains(info.name) ? systemPackages.value(info.name) : QString()));
             const bool newer = installedByParcel && !info.version.isEmpty() && !installedVer.isEmpty()
                                && Parsers::compareVersions(installedVer, info.version) < 0;
 
             QString sourceTag = QStringLiteral("local");
             if (info.kind == "rpm" || info.kind == "pkg") sourceTag = QStringLiteral("local-pkg");
-            else if (info.kind == "flatpakref") sourceTag = QStringLiteral("flatpak");
+            else if (info.kind == "flatpakref" || info.kind == "flatpakbundle") sourceTag = QStringLiteral("flatpak");
 
             QString desc = tr("Local %1 file in %2").arg(info.kind.toUpper(), fi.absolutePath());
             if (info.kind == "deb")
@@ -769,6 +747,10 @@ void Backend::refreshDownloads() {
                 desc = tr("Linux archive in %1 (install locally or package as native Fedora RPM)").arg(fi.absolutePath());
             else if (info.kind == "appimage")
                 desc = tr("AppImage in %1 (install locally or convert to native Fedora RPM)").arg(fi.absolutePath());
+            else if (info.kind == "flatpakbundle")
+                desc = tr("Flatpak bundle in %1 (install via Flatpak, extract locally, or convert to native Fedora RPM)").arg(fi.absolutePath());
+            else if (info.kind == "flatpakref")
+                desc = tr("Flatpak reference in %1 (install via Flatpak or convert to native Fedora RPM)").arg(fi.absolutePath());
 
             SearchResult evalItem;
             evalItem.id = info.id;
@@ -816,9 +798,40 @@ void Backend::refreshDownloads() {
                 return instA;
             return a.value("installScore").toInt() > b.value("installScore").toInt();
         });
+        return items;
+    };
+
+    if (m_asyncQueries) {
+        if (m_refreshingDownloads) {
+            m_downloadsRefreshPending = true;
+            return;
+        }
+        m_refreshingDownloads = true;
+        QPointer<Backend> self(this);
+        QThread *worker = QThread::create([self, collect]() {
+            const QVariantList items = collect();
+            if (!self)
+                return;
+            QMetaObject::invokeMethod(self, [self, items]() {
+                if (!self)
+                    return;
+                self->m_refreshingDownloads = false;
+                if (self->m_downloadPackages != items) {
+                    self->m_downloadPackages = items;
+                    emit self->downloadsChanged();
+                }
+                if (self->m_downloadsRefreshPending) {
+                    self->m_downloadsRefreshPending = false;
+                    self->refreshDownloads();
+                }
+            }, Qt::QueuedConnection);
+        });
+        connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+        worker->start();
+        return;
     }
 
-    m_downloadPackages = items;
+    m_downloadPackages = collect();
     emit downloadsChanged();
 }
 
@@ -834,70 +847,165 @@ void Backend::inspectLocalPackage(const QString &filePath) {
         return;
     }
 
-    const auto localInfo = Parsers::parseLocalPackageFile(fi.absoluteFilePath());
+    const QString absPath = fi.absoluteFilePath();
+    const qint64 fileSize = fi.size();
+    const qint64 modifiedMs = fi.lastModified().toMSecsSinceEpoch();
+
+    const auto localInfo = Parsers::parseLocalPackageFile(absPath);
     if (!localInfo.valid) {
         m_inspectingLocal = false;
         emit inspectedLocalInfoChanged();
         return;
     }
 
-    QVariantMap out;
-    out["filePath"] = fi.absoluteFilePath();
-    out["kind"] = localInfo.kind;
-    out["appName"] = localInfo.displayName;
-    out["slug"] = localInfo.name;
-    out["version"] = localInfo.version;
-    out["checkingOnline"] = false;
-
-    QString homepageUrl;
-    QString githubRepo;
-    QString updateFeedUrl;
-
-    if (localInfo.kind == "archive") {
-        const auto meta = PackageInspector::inspectArchive(fi.absoluteFilePath());
-        out = meta.toVariantMap();
-        out["filePath"] = fi.absoluteFilePath();
-        homepageUrl = meta.homepageUrl;
-        githubRepo = meta.githubRepo;
-        updateFeedUrl = meta.updateFeedUrl;
-    } else if (localInfo.kind == "deb") {
-        const auto meta = PackageInspector::inspectDeb(fi.absoluteFilePath());
-        out = meta.toVariantMap();
-        out["filePath"] = fi.absoluteFilePath();
-        homepageUrl = meta.homepage;
-        githubRepo = Parsers::parseGithubRepoReference(meta.homepage);
-    } else if (localInfo.kind == "rpm") {
-        const auto meta = PackageInspector::inspectRpm(fi.absoluteFilePath());
-        out = meta.toVariantMap();
-        out["filePath"] = fi.absoluteFilePath();
-        homepageUrl = meta.homepage;
-        githubRepo = Parsers::parseGithubRepoReference(meta.homepage);
-    } else {
-        out["valid"] = true;
-    }
-
-    const auto csum = PackageInspector::verifyFileSha256(fi.absoluteFilePath());
-    out["checksum"] = csum.toVariantMap();
-    out["sha256"] = csum.actualSha256;
-    out["checksumVerified"] = csum.verified;
-    out["checksumMismatch"] = csum.mismatch;
-    out["checksumSummary"] = csum.summary;
-
     const bool canCheckOnline = m_autoCheckUpdates &&
                                 (localInfo.kind == "archive" || localInfo.kind == "deb" || localInfo.kind == "rpm" || localInfo.kind == "appimage") &&
                                 qEnvironmentVariable("QT_QPA_PLATFORM") != "offscreen";
-    out["checkingOnline"] = canCheckOnline;
-    m_inspectedLocalInfo = out;
-    m_inspectingLocal = canCheckOnline;
-    emit inspectedLocalInfoChanged();
 
-    if (canCheckOnline) {
-        checkLocalFileOnlineVersion(gen, fi.absoluteFilePath(),
-                                    out.value("slug").toString(),
-                                    out.value("version").toString(),
-                                    localInfo.kind,
-                                    homepageUrl, githubRepo, updateFeedUrl);
+    // Instant cache hit when file size & modification time are unchanged.
+    if (const auto it = m_inspectCache.constFind(absPath);
+        it != m_inspectCache.cend() && it->sizeBytes == fileSize && it->lastModifiedMs == modifiedMs) {
+        QVariantMap cachedOut = it->info;
+        const bool needOnline = canCheckOnline && !it->onlineChecked;
+        cachedOut["checkingOnline"] = needOnline;
+        m_inspectedLocalInfo = cachedOut;
+        m_inspectingLocal = needOnline;
+        emit inspectedLocalInfoChanged();
+        if (needOnline) {
+            checkLocalFileOnlineVersion(gen, absPath,
+                                        cachedOut.value("slug").toString(),
+                                        cachedOut.value("version").toString(),
+                                        localInfo.kind,
+                                        it->homepageUrl, it->githubRepo, it->updateFeedUrl);
+        }
+        return;
     }
+
+    struct InspectResult {
+        QVariantMap out;
+        QString homepageUrl;
+        QString githubRepo;
+        QString updateFeedUrl;
+    };
+
+    auto collect = [absPath, localInfo]() -> InspectResult {
+        InspectResult res;
+        res.out["filePath"] = absPath;
+        res.out["kind"] = localInfo.kind;
+        res.out["appName"] = localInfo.displayName;
+        res.out["slug"] = localInfo.name;
+        res.out["version"] = localInfo.version;
+        res.out["checkingOnline"] = false;
+
+        if (localInfo.kind == "archive") {
+            const auto meta = PackageInspector::inspectArchive(absPath);
+            res.out = meta.toVariantMap();
+            res.out["filePath"] = absPath;
+            res.homepageUrl = meta.homepageUrl;
+            res.githubRepo = meta.githubRepo;
+            res.updateFeedUrl = meta.updateFeedUrl;
+        } else if (localInfo.kind == "deb") {
+            const auto meta = PackageInspector::inspectDeb(absPath);
+            res.out = meta.toVariantMap();
+            res.out["filePath"] = absPath;
+            res.homepageUrl = meta.homepage;
+            res.githubRepo = Parsers::parseGithubRepoReference(meta.homepage);
+        } else if (localInfo.kind == "rpm") {
+            const auto meta = PackageInspector::inspectRpm(absPath);
+            res.out = meta.toVariantMap();
+            res.out["filePath"] = absPath;
+            res.homepageUrl = meta.homepage;
+            res.githubRepo = Parsers::parseGithubRepoReference(meta.homepage);
+        } else if (localInfo.kind == "flatpakbundle") {
+            const auto meta = PackageInspector::inspectFlatpakBundle(absPath);
+            res.out = meta.toVariantMap();
+            res.out["filePath"] = absPath;
+            res.homepageUrl = meta.homepage;
+            res.githubRepo = Parsers::parseGithubRepoReference(meta.homepage);
+        } else if (localInfo.kind == "flatpakref") {
+            const auto meta = PackageInspector::inspectFlatpakRef(absPath);
+            res.out = meta.toVariantMap();
+            res.out["filePath"] = absPath;
+            res.homepageUrl = meta.homepage;
+            res.githubRepo = Parsers::parseGithubRepoReference(meta.homepage);
+        } else {
+            res.out["valid"] = true;
+        }
+
+        const auto csum = PackageInspector::verifyFileSha256(absPath);
+        res.out["checksum"] = csum.toVariantMap();
+        res.out["sha256"] = csum.actualSha256;
+        res.out["checksumVerified"] = csum.verified;
+        res.out["checksumMismatch"] = csum.mismatch;
+        res.out["checksumSummary"] = csum.summary;
+        return res;
+    };
+
+    auto applyResult = [this, gen, absPath, fileSize, modifiedMs, localInfo, canCheckOnline](InspectResult res) {
+        if (gen != m_inspectGeneration)
+            return;
+        res.out["checkingOnline"] = canCheckOnline;
+        m_inspectCache.insert(absPath, CachedLocalInspection{
+            fileSize, modifiedMs, res.out, res.homepageUrl, res.githubRepo, res.updateFeedUrl, false
+        });
+        m_inspectedLocalInfo = res.out;
+        m_inspectingLocal = canCheckOnline;
+        emit inspectedLocalInfoChanged();
+
+        if (canCheckOnline) {
+            checkLocalFileOnlineVersion(gen, absPath,
+                                        res.out.value("slug").toString(),
+                                        res.out.value("version").toString(),
+                                        localInfo.kind,
+                                        res.homepageUrl, res.githubRepo, res.updateFeedUrl);
+        }
+    };
+
+    if (m_asyncQueries) {
+        // Show immediate placeholder so switching to Downloads or clicking a package never stalls the UI.
+        QVariantMap pending;
+        pending["filePath"] = absPath;
+        pending["kind"] = localInfo.kind;
+        pending["appName"] = localInfo.displayName;
+        pending["slug"] = localInfo.name;
+        pending["version"] = localInfo.version;
+        pending["valid"] = false;
+        pending["checksumSummary"] = tr("Inspecting package & verifying SHA-256…");
+        pending["checkingOnline"] = false;
+        m_inspectedLocalInfo = pending;
+        m_inspectingLocal = true;
+        emit inspectedLocalInfoChanged();
+
+        QPointer<Backend> self(this);
+        QThread *worker = QThread::create([self, gen, absPath, fileSize, modifiedMs, localInfo, canCheckOnline, collect]() {
+            InspectResult res = collect();
+            if (!self)
+                return;
+            QMetaObject::invokeMethod(self, [self, gen, absPath, fileSize, modifiedMs, localInfo, canCheckOnline, res]() mutable {
+                if (!self || gen != self->m_inspectGeneration)
+                    return;
+                res.out["checkingOnline"] = canCheckOnline;
+                self->m_inspectCache.insert(absPath, CachedLocalInspection{
+                    fileSize, modifiedMs, res.out, res.homepageUrl, res.githubRepo, res.updateFeedUrl, false
+                });
+                self->m_inspectedLocalInfo = res.out;
+                self->m_inspectingLocal = canCheckOnline;
+                emit self->inspectedLocalInfoChanged();
+                if (canCheckOnline) {
+                    self->checkLocalFileOnlineVersion(gen, absPath,
+                                                      res.out.value("slug").toString(),
+                                                      res.out.value("version").toString(),
+                                                      localInfo.kind,
+                                                      res.homepageUrl, res.githubRepo, res.updateFeedUrl);
+                }
+            }, Qt::QueuedConnection);
+        });
+        connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+        worker->start();
+        return;
+    }
+
+    applyResult(collect());
 }
 
 void Backend::checkLocalFileOnlineVersion(int generation, const QString &filePath, const QString &slug,
@@ -907,7 +1015,7 @@ void Backend::checkLocalFileOnlineVersion(int generation, const QString &filePat
     auto finishProbe = [this, generation, filePath](bool updateAvail, const QString &latest,
                                                     const QString &dlUrl, const QString &srcLabel,
                                                     const QString &note, const QString &ghRepo,
-                                                    const QString &aurPkg, const QString &feed) {
+                                                    const QString &feed) {
         if (generation != m_inspectGeneration || m_inspectedLocalInfo.value("filePath").toString() != filePath)
             return;
         m_inspectedLocalInfo["checkingOnline"] = false;
@@ -917,8 +1025,11 @@ void Backend::checkLocalFileOnlineVersion(int generation, const QString &filePat
         m_inspectedLocalInfo["onlineSourceLabel"] = srcLabel;
         m_inspectedLocalInfo["onlineNote"] = note;
         if (!ghRepo.isEmpty()) m_inspectedLocalInfo["githubRepo"] = ghRepo;
-        if (!aurPkg.isEmpty()) m_inspectedLocalInfo["aurPkgbase"] = aurPkg;
         if (!feed.isEmpty()) m_inspectedLocalInfo["updateFeedUrl"] = feed;
+        if (auto it = m_inspectCache.find(filePath); it != m_inspectCache.end()) {
+            it->info = m_inspectedLocalInfo;
+            it->onlineChecked = true;
+        }
         m_inspectingLocal = false;
         emit inspectedLocalInfoChanged();
     };
@@ -947,7 +1058,7 @@ void Backend::checkLocalFileOnlineVersion(int generation, const QString &filePat
                     finishProbe(newer, parsed.version, parsed.downloadUrl, lbl,
                                 newer ? tr("Newer version %1 available via %2").arg(parsed.version, lbl)
                                       : tr("Local file (%1) is up to date (%2)").arg(version, lbl),
-                                githubRepo, {}, updateFeedUrl);
+                                githubRepo, updateFeedUrl);
                     return;
                 }
             }
@@ -964,14 +1075,14 @@ void Backend::checkLocalFileOnlineVersion(int generation, const QString &filePat
                             finishProbe(newer, cleanShortVersion(rel.tagName), rel.downloadUrl, lbl,
                                         newer ? tr("Newer version %1 available via %2").arg(rel.tagName, lbl)
                                               : tr("Local file is up to date (%1)").arg(lbl),
-                                        githubRepo, {}, updateFeedUrl);
+                                        githubRepo, updateFeedUrl);
                             return;
                         }
                     }
-                    finishProbe(false, {}, {}, {}, tr("No automatic online source detected"), githubRepo, {}, updateFeedUrl);
+                    finishProbe(false, {}, {}, {}, tr("No automatic online source detected"), githubRepo, updateFeedUrl);
                 });
             } else {
-                finishProbe(false, {}, {}, {}, tr("No automatic online source detected"), {}, {}, updateFeedUrl);
+                finishProbe(false, {}, {}, {}, tr("No automatic online source detected"), {}, updateFeedUrl);
             }
         });
         return;
@@ -990,18 +1101,18 @@ void Backend::checkLocalFileOnlineVersion(int generation, const QString &filePat
                     finishProbe(newer, cleanShortVersion(rel.tagName), rel.downloadUrl, lbl,
                                 newer ? tr("Newer version %1 available via %2").arg(rel.tagName, lbl)
                                       : tr("Local file is up to date (%1)").arg(lbl),
-                                githubRepo, {}, {});
+                                githubRepo, {});
                     return;
                 }
             }
-            finishProbe(false, {}, {}, {}, tr("No automatic online source detected"), githubRepo, {}, {});
+            finishProbe(false, {}, {}, {}, tr("No automatic online source detected"), githubRepo, {});
         });
         return;
     }
 
     // 3. Auto-discover via GitHub repository name search
     if (slug.size() < 3) {
-        finishProbe(false, {}, {}, {}, tr("No automatic online source detected"), {}, {}, {});
+        finishProbe(false, {}, {}, {}, tr("No automatic online source detected"), {}, {});
         return;
     }
     QUrl ghSearch("https://api.github.com/search/repositories");
@@ -1032,11 +1143,11 @@ void Backend::checkLocalFileOnlineVersion(int generation, const QString &filePat
                                 finishProbe(newer, cleanShortVersion(rel.tagName), rel.downloadUrl, lbl,
                                             newer ? tr("Newer version %1 available via %2").arg(rel.tagName, lbl)
                                                   : tr("Local file is up to date (%1)").arg(lbl),
-                                            r.repository, {}, {});
+                                            r.repository, {});
                                 return;
                             }
                         }
-                        finishProbe(false, {}, {}, {}, tr("No automatic online source detected"), {}, {}, {});
+                        finishProbe(false, {}, {}, {}, tr("No automatic online source detected"), {}, {});
                     });
                     return;
                 }
@@ -1058,15 +1169,15 @@ void Backend::checkLocalFileOnlineVersion(int generation, const QString &filePat
                         finishProbe(newer, best.version, best.downloadUrl, lbl,
                                     newer ? tr("Newer version %1 available via %2").arg(best.version, lbl)
                                           : tr("Direct link found on %1").arg(lbl),
-                                    {}, {}, {});
+                                    {}, {});
                         return;
                     }
                 }
-                finishProbe(false, {}, {}, {}, tr("No automatic online source detected"), {}, {}, {});
+                finishProbe(false, {}, {}, {}, tr("No automatic online source detected"), {}, {});
             });
             return;
         }
-        finishProbe(false, {}, {}, {}, tr("No automatic online source detected"), {}, {}, {});
+        finishProbe(false, {}, {}, {}, tr("No automatic online source detected"), {}, {});
     });
 }
 
@@ -1092,7 +1203,6 @@ void Backend::downloadAndInstallLatestForLocal(const QString &installMode, bool 
     item["downloadUrl"] = url;
     item["url"] = m_inspectedLocalInfo.value("homepageUrl").toString();
     item["githubRepo"] = m_inspectedLocalInfo.value("githubRepo").toString();
-    item["aurPkgbase"] = m_inspectedLocalInfo.value("aurPkgbase").toString();
     item["updateFeedUrl"] = m_inspectedLocalInfo.value("updateFeedUrl").toString();
     item["updateSourceLabel"] = m_inspectedLocalInfo.value("onlineSourceLabel").toString();
     item["assetName"] = fname;
@@ -1106,7 +1216,7 @@ void Backend::downloadAndInstallLatestForLocal(const QString &installMode, bool 
     installAppWithOptions(item, mode, addToMenu, menuCategory);
 }
 
-void Backend::installLocalFile(const QString &filePathOrUrl) {
+void Backend::installLocalFile(const QString &filePathOrUrl, const QString &installMode) {
     clearError();
     QString path = filePathOrUrl.trimmed();
     if (path.startsWith("file://"))
@@ -1122,7 +1232,7 @@ void Backend::installLocalFile(const QString &filePathOrUrl) {
 
     const auto info = Parsers::parseLocalPackageFile(fi.absoluteFilePath());
     if (!info.valid) {
-        setError(tr("Unsupported package file: %1. Choose an .AppImage, .pkg.tar.*, .deb, Linux archive, or .flatpakref.")
+        setError(tr("Unsupported package file: %1. Choose an .rpm, .AppImage, .deb, Linux archive, .flatpak, or .flatpakref.")
                      .arg(fi.fileName()));
         return;
     }
@@ -1138,16 +1248,32 @@ void Backend::installLocalFile(const QString &filePathOrUrl) {
     item["fileName"] = info.fileName;
     item["description"] = tr("Installed from %1").arg(info.fileName);
 
-    QString defaultMode = QStringLiteral("default");
-    if (info.kind == "archive") defaultMode = QStringLiteral("archive_local");
-    else if (info.kind == "deb") defaultMode = QStringLiteral("deb_local");
-    else if (info.kind == "flatpakref") defaultMode = QStringLiteral("flatpak_user");
+    QString defaultMode = installMode.trimmed();
+    if (defaultMode.isEmpty()) {
+        defaultMode = QStringLiteral("default");
+        if (info.kind == "archive") defaultMode = QStringLiteral("archive_local");
+        else if (info.kind == "deb") defaultMode = QStringLiteral("deb_local");
+        else if (info.kind == "flatpakbundle" || info.kind == "flatpakref") defaultMode = QStringLiteral("flatpak_user");
+    }
 
     installAppWithOptions(item, defaultMode, m_defaultAddToMenu, QStringLiteral("Auto (Recommended)"));
 }
 
 void Backend::reconcileSystemState() {
-    auto collect = []() {
+    struct AppMenuQuery {
+        QString id;
+        QString name;
+        QString packageId;
+        QString kind;
+        QString desktopPath;
+    };
+    QVector<AppMenuQuery> appQueries;
+    appQueries.reserve(m_manifest.apps().size());
+    for (const auto &app : m_manifest.apps()) {
+        appQueries.append({app.id, app.name, app.packageId, app.kind, app.desktopPath});
+    }
+
+    auto collect = [appQueries]() {
         struct ReconcileSnapshot {
             QHash<QString, QString> systemPackages;
             QSet<QString> versionLocked;
@@ -1155,6 +1281,8 @@ void Backend::reconcileSystemState() {
             QHash<QString, FlatpakInstalledEntry> flatpaks;
             bool hasRpm = false;
             bool hasFlatpak = false;
+            QVector<MenuStatusSnapshot> menuStatuses;
+            QVariantList duplicateEntries;
         };
         ReconcileSnapshot snap;
         const QString rpmBin = QStandardPaths::findExecutable("rpm");
@@ -1167,12 +1295,29 @@ void Backend::reconcileSystemState() {
         snap.hasFlatpak = !flatpak.isEmpty();
         if (snap.hasFlatpak) {
             QProcess fp;
+            fp.setStandardInputFile(QProcess::nullDevice());
             fp.start(flatpak, {"list", "--app", "--columns=application,name,version,origin,installation"});
             if (fp.waitForFinished(4000) && fp.exitCode() == 0) {
                 for (const auto &entry : Parsers::parseFlatpakListOutput(QString::fromUtf8(fp.readAllStandardOutput())))
                     snap.flatpaks.insert(entry.appId, entry);
             }
         }
+
+        // Scan .desktop files & launcher duplicates off the UI thread so startup never stalls.
+        snap.menuStatuses.reserve(appQueries.size());
+        for (const auto &aq : appQueries) {
+            QString desktopPath = aq.desktopPath;
+            if (desktopPath.isEmpty() || !QFileInfo::exists(desktopPath)) {
+                desktopPath = MenuManager::findExistingDesktopFile(
+                    Parsers::sanitizeSlug(aq.name), aq.packageId.isEmpty() ? aq.name : aq.packageId, aq.kind);
+            }
+            const auto st = MenuManager::checkMenuVisibility(desktopPath);
+            const QString validPath = (!desktopPath.isEmpty() && QFileInfo::exists(desktopPath)) ? desktopPath : QString();
+            snap.menuStatuses.append({aq.id, validPath, st.mainCategory, st.visible});
+        }
+        for (const auto &entry : MenuManager::scanDuplicateAndBrokenEntries())
+            snap.duplicateEntries.append(entry.toVariantMap());
+
         return snap;
     };
 
@@ -1191,7 +1336,8 @@ void Backend::reconcileSystemState() {
                 self->m_reconciling = false;
                 self->applyReconciledState(snap.systemPackages, snap.versionLocked,
                                            snap.userInstalled, snap.flatpaks,
-                                           snap.hasRpm, snap.hasFlatpak);
+                                           snap.hasRpm, snap.hasFlatpak,
+                                           snap.menuStatuses, snap.duplicateEntries);
             }, Qt::QueuedConnection);
         });
         connect(worker, &QThread::finished, worker, &QObject::deleteLater);
@@ -1202,7 +1348,8 @@ void Backend::reconcileSystemState() {
     const auto snap = collect();
     applyReconciledState(snap.systemPackages, snap.versionLocked,
                          snap.userInstalled, snap.flatpaks,
-                         snap.hasRpm, snap.hasFlatpak);
+                         snap.hasRpm, snap.hasFlatpak,
+                         snap.menuStatuses, snap.duplicateEntries);
 }
 
 void Backend::applyReconciledState(const QHash<QString, QString> &systemPackages,
@@ -1210,19 +1357,27 @@ void Backend::applyReconciledState(const QHash<QString, QString> &systemPackages
                                    const QSet<QString> &userInstalled,
                                    const QHash<QString, FlatpakInstalledEntry> &flatpaks,
                                    bool hasRpm,
-                                   bool hasFlatpak) {
+                                   bool hasFlatpak,
+                                   const QVector<MenuStatusSnapshot> &menuStatuses,
+                                   const QVariantList &duplicateEntries) {
     m_systemPackages = systemPackages;
     m_versionLockedSet = versionLocked;
     m_userInstalledPackages = userInstalled;
     m_systemFlatpaks = flatpaks;
     emit versionLockedChanged();
 
+    QHash<QString, MenuStatusSnapshot> menuById;
+    menuById.reserve(menuStatuses.size());
+    for (const auto &ms : menuStatuses)
+        menuById.insert(ms.appId, ms);
+
     bool manifestDirty = false;
     for (auto &app : m_manifest.apps()) {
         const QString pkgKey = app.packageId.isEmpty() ? app.name : app.packageId;
-        if (app.source == "repo" || app.source == "copr" || app.source == "aur" ||
+        if (app.source == "repo" || app.source == "copr" ||
             app.installMode == "archive_pkg" || app.installMode == "deb_pkg" ||
-            app.installMode == "rpm_pkg" || app.installMode == "appimage_pkg") {
+            app.installMode == "rpm_pkg" || app.installMode == "appimage_pkg" ||
+            app.installMode == "flatpak_pkg") {
             const bool locked = m_versionLockedSet.contains(pkgKey);
             if (app.versionLocked != locked) {
                 app.versionLocked = locked;
@@ -1252,7 +1407,7 @@ void Backend::applyReconciledState(const QHash<QString, QString> &systemPackages
                 app.missingFromSystem = true;
                 app.updateAvailable = false;
             }
-        } else if (app.source == "flatpak" || app.kind == "flatpak") {
+        } else if ((app.source == "flatpak" || app.kind == "flatpak") && app.installMode != "flatpak_local") {
             if (m_systemFlatpaks.contains(pkgKey)) {
                 const auto &fp = m_systemFlatpaks.value(pkgKey);
                 app.missingFromSystem = false;
@@ -1264,15 +1419,31 @@ void Backend::applyReconciledState(const QHash<QString, QString> &systemPackages
                 app.missingFromSystem = true;
                 app.updateAvailable = false;
             }
-        } else if (app.source == "github" || app.source == "local" || app.source == "web") {
+        } else if (app.source == "github" || app.source == "local" || app.source == "web" || app.installMode == "flatpak_local") {
             const QString target = !app.binaryPath.isEmpty() ? app.binaryPath : app.localPath;
             app.missingFromSystem = target.isEmpty() || !QFileInfo::exists(target);
             if (app.missingFromSystem)
                 app.updateAvailable = false;
         }
+
+        if (const auto it = menuById.constFind(app.id); it != menuById.cend()) {
+            if (app.inMenu != it->inMenu ||
+                (!it->menuCategory.isEmpty() && app.menuCategory != it->menuCategory) ||
+                (!it->desktopPath.isEmpty() && app.desktopPath != it->desktopPath)) {
+                app.inMenu = it->inMenu;
+                if (!it->menuCategory.isEmpty())
+                    app.menuCategory = it->menuCategory;
+                if (!it->desktopPath.isEmpty())
+                    app.desktopPath = it->desktopPath;
+                manifestDirty = true;
+            }
+        }
     }
 
-    refreshMenuStatuses();
+    if (m_duplicateMenuEntries != duplicateEntries) {
+        m_duplicateMenuEntries = duplicateEntries;
+        emit duplicateMenuEntriesChanged();
+    }
 
     if (manifestDirty)
         m_manifest.save();
@@ -1291,13 +1462,10 @@ void Backend::refreshMenuStatuses() {
         }
         const auto st = MenuManager::checkMenuVisibility(desktopPath);
         const QString validPath = (!desktopPath.isEmpty() && QFileInfo::exists(desktopPath)) ? desktopPath : QString();
-        const bool waylandOn = !validPath.isEmpty() && MenuManager::isWaylandFlagEnabled(validPath);
         if (app.inMenu != st.visible ||
-            app.waylandForced != waylandOn ||
             (!st.mainCategory.isEmpty() && app.menuCategory != st.mainCategory) ||
             (!validPath.isEmpty() && app.desktopPath != validPath)) {
             app.inMenu = st.visible;
-            app.waylandForced = waylandOn;
             if (!st.mainCategory.isEmpty())
                 app.menuCategory = st.mainCategory;
             if (!validPath.isEmpty())
@@ -1438,13 +1606,18 @@ void Backend::search(const QString &query, const QString &source) {
     const int gen = m_searchGeneration;
     m_downloadSearchResults.clear();
     m_repoResults.clear();
-    m_aurResults.clear();
     m_coprResults.clear();
     m_flatpakResults.clear();
     m_githubResults.clear();
     m_webResults.clear();
     m_scannedPageResults.clear();
     m_mergedResults.clear();
+    m_searchResultsCache.clear();
+    m_searchCategories.clear();
+    if (m_categoryFilter != "all") {
+        m_categoryFilter = QStringLiteral("all");
+        emit categoryFilterChanged();
+    }
     emit searchResultsChanged();
 
     if (trimmed.isEmpty() && m_sourceFilter != "downloads") {
@@ -1456,6 +1629,16 @@ void Backend::search(const QString &query, const QString &source) {
     }
 
     const QString directGithubRepo = Parsers::parseGithubRepoReference(trimmed);
+    const QString directWebUrl = Parsers::parseDirectWebUrl(trimmed);
+    if (!directWebUrl.isEmpty()) {
+        m_pendingSearchLegs = 1;
+        m_searching = true;
+        emit searchingChanged();
+        appendLog("Directly scanning website for Linux installers: " + directWebUrl + "\n");
+        autoScanWebpagesForDownloads(gen, {directWebUrl}, 1);
+        return;
+    }
+
     const bool useAll = (m_sourceFilter == "all");
     const bool wantDownloads = directGithubRepo.isEmpty() && (m_sourceFilter == "downloads" || (useAll && isSourceEnabled("downloads")));
     const bool wantRepo = directGithubRepo.isEmpty() && !trimmed.isEmpty() && (m_sourceFilter == "repo" || (useAll && isSourceEnabled("repo")));
@@ -1735,60 +1918,84 @@ void Backend::search(const QString &query, const QString &source) {
             q.addQueryItem("per_page", "12");
             url.setQuery(q);
             QNetworkReply *reply = m_network.get(makeRequest(url, true));
-            connect(reply, &QNetworkReply::finished, this, [this, reply, gen]() {
+            connect(reply, &QNetworkReply::finished, this, [this, reply, gen, trimmed]() {
                 reply->deleteLater();
                 if (gen != m_searchGeneration)
                     return;
                 const QByteArray payload = reply->readAll();
                 if (reply->error() == QNetworkReply::NoError) {
                     QString parseErr;
-                    m_githubResults = Parsers::parseGithubSearchJson(payload, &parseErr);
+                    const auto rawGithub = Parsers::parseGithubSearchJson(payload, &parseErr);
                     if (!parseErr.isEmpty() && m_sourceFilter == "github")
                         setError(parseErr);
 
-                    // Probe latest release for top GitHub results so we know which ones actually have Linux assets
-                    // and grey out repos with no installable Linux release.
-                    const int probeCount = std::min<int>(5, m_githubResults.size());
+                    // Pre-filter irrelevant / companion repos before probing GitHub Releases API.
+                    QVector<SearchResult> relevant;
+                    for (const auto &r : rawGithub) {
+                        if (Parsers::isSearchResultRelevant(r, trimmed))
+                            relevant.append(r);
+                    }
+                    // Keep at most 6 relevant repos to probe so we never display unverified bogus "AppImage" entries.
+                    const int probeCount = std::min<int>(6, relevant.size());
+                    relevant.resize(probeCount);
+                    m_githubResults = relevant;
+
                     if (probeCount > 0) {
                         auto remaining = std::make_shared<int>(probeCount);
+                        auto expanded = std::make_shared<QVector<QVector<SearchResult>>>(probeCount);
                         const QString arch = Parsers::hostArch();
+                        const QString qLow = trimmed.toLower();
                         for (int idx = 0; idx < probeCount; ++idx) {
-                            const QString repoFull = m_githubResults[idx].repository;
+                            const SearchResult baseItem = relevant[idx];
+                            const QString repoFull = baseItem.repository;
+                            const bool isPrimaryMatch = (idx == 0) ||
+                                                        (baseItem.name.toLower() == qLow) ||
+                                                        (baseItem.name.toLower().startsWith(qLow));
                             QNetworkReply *relReply = m_network.get(
                                 makeRequest(QUrl("https://api.github.com/repos/" + repoFull + "/releases/latest"), true));
-                            connect(relReply, &QNetworkReply::finished, this, [this, relReply, gen, idx, arch, remaining]() {
+                            connect(relReply, &QNetworkReply::finished, this,
+                                    [this, relReply, gen, idx, arch, baseItem, isPrimaryMatch, remaining, expanded]() {
                                 relReply->deleteLater();
                                 if (gen != m_searchGeneration)
                                     return;
-                                if (idx < m_githubResults.size()) {
-                                    const int httpStatus = relReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-                                    if (relReply->error() == QNetworkReply::NoError) {
-                                        const auto rel = Parsers::parseGithubReleaseJson(relReply->readAll(), arch);
-                                        if (rel.valid && !rel.downloadUrl.isEmpty()) {
-                                            auto &it = m_githubResults[idx];
-                                            it.kind = rel.assetKind.isEmpty() ? QStringLiteral("appimage") : rel.assetKind;
-                                            it.version = rel.tagName;
-                                            it.downloadUrl = rel.downloadUrl;
-                                            it.assetName = rel.assetName;
-                                            it.sizeBytes = rel.assetSize;
-                                            if (!rel.htmlUrl.isEmpty())
-                                                it.url = rel.htmlUrl;
-                                            it.installable = true;
-                                            it.unavailableReason.clear();
+                                const int httpStatus = relReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                                if (relReply->error() == QNetworkReply::NoError) {
+                                    const QByteArray body = relReply->readAll();
+                                    const auto assets = Parsers::parseGithubReleaseAssets(
+                                        body, baseItem.repository, baseItem.name,
+                                        baseItem.description, baseItem.votesOrStars, arch);
+                                    if (!assets.isEmpty()) {
+                                        if (isPrimaryMatch) {
+                                            (*expanded)[idx] = assets;
                                         } else {
-                                            m_githubResults[idx].installable = false;
-                                            m_githubResults[idx].unavailableReason =
-                                                tr("Latest GitHub release has no compatible %1 Linux package").arg(arch);
+                                            (*expanded)[idx] = {assets.first()};
                                         }
-                                    } else if (httpStatus == 404) {
-                                        m_githubResults[idx].installable = false;
-                                        m_githubResults[idx].unavailableReason =
-                                            tr("Repository has no published GitHub Releases");
+                                    } else {
+                                        SearchResult unavail = baseItem;
+                                        unavail.installable = false;
+                                        unavail.unavailableReason =
+                                            tr("Latest GitHub release has no compatible %1 Linux package").arg(arch);
+                                        (*expanded)[idx] = {unavail};
                                     }
-                                    // Note: 403/429 rate-limit or network error leaves installable=true to avoid false negatives.
+                                } else if (httpStatus == 404) {
+                                    SearchResult unavail = baseItem;
+                                    unavail.installable = false;
+                                    unavail.unavailableReason =
+                                        tr("Repository has no published GitHub Releases");
+                                    (*expanded)[idx] = {unavail};
+                                } else {
+                                    // Rate limit / transient error: keep base item so user isn't blocked.
+                                    (*expanded)[idx] = {baseItem};
                                 }
-                                if (--(*remaining) <= 0)
+                                if (--(*remaining) <= 0) {
+                                    QVector<SearchResult> flattened;
+                                    for (const auto &bucket : *expanded) {
+                                        for (const auto &item : bucket)
+                                            flattened.append(item);
+                                    }
+                                    m_githubResults = flattened;
                                     finishSearchLeg(gen);
+                                }
                             });
                         }
                         return;
@@ -1807,20 +2014,172 @@ void Backend::search(const QString &query, const QString &source) {
         QNetworkRequest req = makeRequest(QUrl("https://html.duckduckgo.com/html/"), false, true);
         req.setHeader(QNetworkRequest::ContentTypeHeader, "application/x-www-form-urlencoded");
         QUrlQuery form;
-        form.addQueryItem("q", trimmed + " linux download appimage OR tar.gz OR deb");
+        form.addQueryItem("q", trimmed + " linux download flatpak OR rpm OR appimage");
         QNetworkReply *reply = m_network.post(req, form.toString(QUrl::FullyEncoded).toUtf8());
-        connect(reply, &QNetworkReply::finished, this, [this, reply, gen]() {
+        connect(reply, &QNetworkReply::finished, this, [this, reply, gen, trimmed]() {
             reply->deleteLater();
             if (gen != m_searchGeneration)
                 return;
             if (reply->error() == QNetworkReply::NoError) {
-                m_webResults = Parsers::parseDuckDuckGoHtml(QString::fromUtf8(reply->readAll()), Parsers::hostArch(), 10);
+                const auto rawWeb = Parsers::parseDuckDuckGoHtml(QString::fromUtf8(reply->readAll()), Parsers::hostArch(), 12);
+                QVector<SearchResult> filtered;
+                for (const auto &r : rawWeb) {
+                    if (Parsers::isSearchResultRelevant(r, trimmed))
+                        filtered.append(r);
+                }
+                m_webResults = filtered;
+                rebuildSearchResults();
+
+                // Automatically deep-scan up to 2 top official-looking webpages (e.g. getartcraft.com/linux)
+                // so direct .flatpak / .rpm / .AppImage downloads surface immediately without extra clicks!
+                QVector<QPair<int, QString>> scanCandidates;
+                const QString qLow = trimmed.toLower();
+                for (const auto &w : filtered) {
+                    if (w.kind != "webpage" || w.url.isEmpty())
+                        continue;
+                    const QUrl u(w.url);
+                    const QString host = u.host().toLower();
+                    const QString path = u.path().toLower();
+                    if (host == "github.com" || host.endsWith(".github.com") || host == "flathub.org")
+                        continue; // Already searched via GitHub & Flathub APIs directly.
+                    int score = 0;
+                    if (host.contains(qLow)) score += 100;
+                    if (host.endsWith(".com") || host.endsWith(".org") || host.endsWith(".io") || host.endsWith(".dev")) score += 20;
+                    if (path.contains("download") || path.contains("linux") || path.contains("install")) score += 60;
+                    if (w.displayName.toLower().contains(qLow)) score += 30;
+                    if (score >= 90)
+                        scanCandidates.append({score, w.url});
+                }
+                std::sort(scanCandidates.begin(), scanCandidates.end(), [](const auto &a, const auto &b) {
+                    return a.first > b.first;
+                });
+                QStringList toScan;
+                QSet<QString> seenHosts;
+                for (const auto &cand : scanCandidates) {
+                    const QString h = QUrl(cand.second).host().toLower();
+                    if (seenHosts.contains(h))
+                        continue;
+                    seenHosts.insert(h);
+                    toScan.append(cand.second);
+                    if (toScan.size() >= 2)
+                        break;
+                }
+                if (!toScan.isEmpty()) {
+                    autoScanWebpagesForDownloads(gen, toScan, 1);
+                    return;
+                }
             } else if (m_sourceFilter == "web") {
                 setError(tr("Web search failed: %1").arg(reply->errorString()));
             }
             finishSearchLeg(gen);
         });
     }
+}
+
+void Backend::autoScanWebpagesForDownloads(int generation, const QStringList &urls, int maxDepth) {
+    if (generation != m_searchGeneration || urls.isEmpty()) {
+        finishSearchLeg(generation);
+        return;
+    }
+
+    struct ScanState {
+        int active = 0;
+        QSet<QString> visited;
+    };
+    auto state = std::make_shared<ScanState>();
+    const QString arch = Parsers::hostArch();
+
+    std::function<void(const QString &, int)> launchFetch;
+    launchFetch = [this, generation, arch, state, &launchFetch](const QString &targetUrl, int depth) {
+        const QString normUrl = QUrl(targetUrl).toString(QUrl::RemoveFragment | QUrl::StripTrailingSlash);
+        if (normUrl.isEmpty() || state->visited.contains(normUrl))
+            return;
+        state->visited.insert(normUrl);
+        ++state->active;
+
+        QNetworkReply *reply = m_network.get(makeRequest(QUrl(targetUrl), false, true));
+        auto *timer = new QTimer(reply);
+        timer->setSingleShot(true);
+        connect(timer, &QTimer::timeout, reply, [reply]() {
+            if (reply->isRunning())
+                reply->abort();
+        });
+        timer->start(4500);
+
+        // Capture a copy of launchFetch by value via a shared_ptr so recursive hops stay valid after return.
+        Q_UNUSED(launchFetch);
+        connect(reply, &QNetworkReply::finished, this, [this, reply, timer, generation, arch, depth, state, targetUrl]() {
+            timer->stop();
+            reply->deleteLater();
+            if (generation != m_searchGeneration)
+                return;
+
+            QStringList nextHops;
+            if (reply->error() == QNetworkReply::NoError) {
+                const QString finalUrl = reply->url().toString().isEmpty() ? targetUrl : reply->url().toString();
+                const QString html = QString::fromUtf8(reply->readAll());
+                const auto links = Parsers::parseWebpageLinuxDownloads(html, finalUrl, arch, 12);
+                bool hasBinaryAsset = false;
+                if (!links.isEmpty()) {
+                    for (const auto &l : links) {
+                        if (l.kind == "rpm" || l.kind == "flatpakbundle" || l.kind == "appimage" || l.kind == "deb")
+                            hasBinaryAsset = true;
+                        m_scannedPageResults.append(l);
+                    }
+                    rebuildSearchResults();
+                }
+                // If landing page / /linux page lacked direct binary links, follow up to 2 /download subpages.
+                if (depth > 0 && !hasBinaryAsset)
+                    nextHops = Parsers::extractSubpageDownloadLinks(html, finalUrl, 2);
+            }
+
+            // Launch any follow-up /download subpages synchronously before decrementing active count.
+            for (const QString &hop : nextHops) {
+                const QString normHop = QUrl(hop).toString(QUrl::RemoveFragment | QUrl::StripTrailingSlash);
+                if (normHop.isEmpty() || state->visited.contains(normHop))
+                    continue;
+                state->visited.insert(normHop);
+                ++state->active;
+
+                QNetworkReply *hopReply = m_network.get(makeRequest(QUrl(hop), false, true));
+                auto *hopTimer = new QTimer(hopReply);
+                hopTimer->setSingleShot(true);
+                connect(hopTimer, &QTimer::timeout, hopReply, [hopReply]() {
+                    if (hopReply->isRunning())
+                        hopReply->abort();
+                });
+                hopTimer->start(4000);
+
+                connect(hopReply, &QNetworkReply::finished, this, [this, hopReply, hopTimer, generation, arch, state, hop]() {
+                    hopTimer->stop();
+                    hopReply->deleteLater();
+                    if (generation != m_searchGeneration)
+                        return;
+                    if (hopReply->error() == QNetworkReply::NoError) {
+                        const QString finalUrl = hopReply->url().toString().isEmpty() ? hop : hopReply->url().toString();
+                        const QString html = QString::fromUtf8(hopReply->readAll());
+                        const auto links = Parsers::parseWebpageLinuxDownloads(html, finalUrl, arch, 12);
+                        if (!links.isEmpty()) {
+                            for (const auto &l : links)
+                                m_scannedPageResults.append(l);
+                            rebuildSearchResults();
+                        }
+                    }
+                    if (--state->active <= 0)
+                        finishSearchLeg(generation);
+                });
+            }
+
+            if (--state->active <= 0)
+                finishSearchLeg(generation);
+        });
+    };
+
+    for (const QString &u : urls)
+        launchFetch(u, maxDepth);
+
+    if (state->active <= 0)
+        finishSearchLeg(generation);
 }
 
 void Backend::scanWebpage(const QString &url) {
@@ -1837,25 +2196,58 @@ void Backend::scanWebpage(const QString &url) {
     QNetworkReply *reply = m_network.get(makeRequest(QUrl(trimmed), false, true));
     connect(reply, &QNetworkReply::finished, this, [this, reply, gen, trimmed]() {
         reply->deleteLater();
-        m_searching = false;
-        emit searchingChanged();
         if (gen != m_searchGeneration)
             return;
         if (reply->error() != QNetworkReply::NoError) {
+            m_searching = false;
+            emit searchingChanged();
             setError(tr("Could not scan %1: %2").arg(trimmed, reply->errorString()));
             return;
         }
-        const auto links = Parsers::parseWebpageLinuxDownloads(
-            QString::fromUtf8(reply->readAll()), reply->url().toString(), Parsers::hostArch(), 20);
-        if (links.isEmpty()) {
-            setStatus(tr("No direct Linux download links found on %1. Open in browser to download manually.").arg(QUrl(trimmed).host()));
-            appendLog("No direct Linux links found on " + trimmed + "\n");
+        const QString finalUrl = reply->url().toString().isEmpty() ? trimmed : reply->url().toString();
+        const QString html = QString::fromUtf8(reply->readAll());
+        const auto links = Parsers::parseWebpageLinuxDownloads(html, finalUrl, Parsers::hostArch(), 20);
+        if (!links.isEmpty()) {
+            m_searching = false;
+            emit searchingChanged();
+            m_scannedPageResults = links + m_scannedPageResults;
+            rebuildSearchResults();
+            setStatus(tr("Found %1 direct Linux download(s) on %2").arg(links.size()).arg(QUrl(finalUrl).host()));
+            appendLog(QString("Found %1 direct Linux download(s) on %2\n").arg(links.size()).arg(finalUrl));
             return;
         }
-        m_scannedPageResults = links + m_scannedPageResults;
-        rebuildSearchResults();
-        setStatus(tr("Found %1 direct Linux download(s) on %2").arg(links.size()).arg(QUrl(trimmed).host()));
-        appendLog(QString("Found %1 direct Linux download(s) on %2\n").arg(links.size()).arg(trimmed));
+        // Try following a same-origin /download or /linux subpage automatically!
+        const QStringList subpages = Parsers::extractSubpageDownloadLinks(html, finalUrl, 1);
+        if (!subpages.isEmpty()) {
+            const QString subUrl = subpages.first();
+            appendLog("Following download page: " + subUrl + "\n");
+            QNetworkReply *subReply = m_network.get(makeRequest(QUrl(subUrl), false, true));
+            connect(subReply, &QNetworkReply::finished, this, [this, subReply, gen, subUrl, finalUrl]() {
+                subReply->deleteLater();
+                m_searching = false;
+                emit searchingChanged();
+                if (gen != m_searchGeneration)
+                    return;
+                if (subReply->error() == QNetworkReply::NoError) {
+                    const auto subLinks = Parsers::parseWebpageLinuxDownloads(
+                        QString::fromUtf8(subReply->readAll()), subReply->url().toString(), Parsers::hostArch(), 20);
+                    if (!subLinks.isEmpty()) {
+                        m_scannedPageResults = subLinks + m_scannedPageResults;
+                        rebuildSearchResults();
+                        setStatus(tr("Found %1 direct Linux download(s) on %2").arg(subLinks.size()).arg(QUrl(subUrl).host()));
+                        appendLog(QString("Found %1 direct Linux download(s) on %2\n").arg(subLinks.size()).arg(subUrl));
+                        return;
+                    }
+                }
+                setStatus(tr("No direct Linux download links found on %1. Open in browser to download manually.").arg(QUrl(finalUrl).host()));
+                appendLog("No direct Linux links found on " + finalUrl + "\n");
+            });
+            return;
+        }
+        m_searching = false;
+        emit searchingChanged();
+        setStatus(tr("No direct Linux download links found on %1. Open in browser to download manually.").arg(QUrl(finalUrl).host()));
+        appendLog("No direct Linux links found on " + finalUrl + "\n");
     });
 }
 
@@ -1872,14 +2264,14 @@ void Backend::finishSearchLeg(int generation) {
 }
 
 void Backend::rebuildSearchResults() {
-    QVector<SearchResult> combined;
-    combined.reserve(m_scannedPageResults.size() + m_downloadSearchResults.size() +
-                     m_repoResults.size() + m_coprResults.size() + m_aurResults.size() +
-                     m_flatpakResults.size() + m_githubResults.size() + m_webResults.size());
+    QVector<SearchResult> rawCombined;
+    rawCombined.reserve(m_scannedPageResults.size() + m_downloadSearchResults.size() +
+                        m_repoResults.size() + m_coprResults.size() +
+                        m_flatpakResults.size() + m_githubResults.size() + m_webResults.size());
 
-    const bool hasDnf = !FedoraTools::findDnfBinary().isEmpty();
-    const bool hasBsdtar = !QStandardPaths::findExecutable("bsdtar").isEmpty();
-    const bool hasRpmbuild = !QStandardPaths::findExecutable("rpmbuild").isEmpty();
+    const bool hasDnf = m_cachedHasDnf;
+    const bool hasBsdtar = m_cachedHasBsdtar;
+    const bool hasRpmbuild = m_cachedHasRpmbuild;
 
     auto annotate = [this, hasDnf, hasBsdtar, hasRpmbuild](SearchResult item) {
         item.installedByParcel = m_manifest.contains(item.id);
@@ -1889,22 +2281,30 @@ void Backend::rebuildSearchResults() {
             item.installedOnSystem = m_systemFlatpaks.contains(item.packageId.isEmpty() ? item.name : item.packageId);
         else
             item.installedOnSystem = item.installedByParcel;
+        item.bestMatch = false;
 
         Parsers::evaluateAndRankSearchResult(item, m_searchQuery, hasDnf, hasBsdtar, hasRpmbuild);
         return item;
     };
 
-    for (const auto &r : m_scannedPageResults) combined.append(annotate(r));
-    for (const auto &r : m_downloadSearchResults) combined.append(annotate(r));
-    for (const auto &r : m_repoResults) combined.append(annotate(r));
-    for (const auto &r : m_coprResults) combined.append(annotate(r));
-    for (const auto &r : m_aurResults) combined.append(annotate(r));
-    for (const auto &r : m_flatpakResults) combined.append(annotate(r));
-    for (const auto &r : m_githubResults) combined.append(annotate(r));
-    for (const auto &r : m_webResults) combined.append(annotate(r));
+    auto appendIfRelevant = [&](const QVector<SearchResult> &list, bool bypassRelevance) {
+        for (const auto &r : list) {
+            if (!bypassRelevance && !Parsers::isSearchResultRelevant(r, m_searchQuery))
+                continue;
+            rawCombined.append(annotate(r));
+        }
+    };
 
-    // Always list the best installable options first; non-installable options sort to the bottom.
-    std::stable_sort(combined.begin(), combined.end(), [](const SearchResult &a, const SearchResult &b) {
+    appendIfRelevant(m_scannedPageResults, true);
+    appendIfRelevant(m_downloadSearchResults, true);
+    appendIfRelevant(m_repoResults, false);
+    appendIfRelevant(m_coprResults, false);
+    appendIfRelevant(m_flatpakResults, false);
+    appendIfRelevant(m_githubResults, false);
+    appendIfRelevant(m_webResults, false);
+
+    // Sort by highest score first before deduplication so the richest entry wins when two sources point to the same download.
+    std::stable_sort(rawCombined.begin(), rawCombined.end(), [](const SearchResult &a, const SearchResult &b) {
         if (a.installable != b.installable)
             return a.installable;
         if (a.installScore != b.installScore)
@@ -1912,11 +2312,136 @@ void Backend::rebuildSearchResults() {
         return false;
     });
 
+    QVector<SearchResult> combined;
+    combined.reserve(rawCombined.size());
+    QSet<QString> seenIds;
+    QSet<QString> seenDownloadUrls;
+    QSet<QString> seenWebUrls;
+    int webpageCount = 0;
+    bool hasDirectInstallable = false;
+    for (const auto &item : rawCombined) {
+        if (item.installable && item.kind != "webpage") {
+            hasDirectInstallable = true;
+            break;
+        }
+    }
+
+    for (const auto &item : rawCombined) {
+        const QString dlKey = item.downloadUrl.trimmed().toLower();
+        if (!dlKey.isEmpty() && seenDownloadUrls.contains(dlKey))
+            continue;
+        if (item.kind == "webpage") {
+            if (hasDirectInstallable && webpageCount >= 3)
+                continue;
+            const QString webKey = QUrl(item.url).toString(QUrl::RemoveFragment | QUrl::StripTrailingSlash).toLower();
+            if (!webKey.isEmpty() && seenWebUrls.contains(webKey))
+                continue;
+            if (!webKey.isEmpty())
+                seenWebUrls.insert(webKey);
+            ++webpageCount;
+        }
+        if (!item.id.isEmpty() && seenIds.contains(item.id))
+            continue;
+        if (!dlKey.isEmpty())
+            seenDownloadUrls.insert(dlKey);
+        if (!item.id.isEmpty())
+            seenIds.insert(item.id);
+        combined.append(item);
+    }
+
+    // Mark the single best installable option (highest installScore, non-webpage) with bestMatch=true.
+    int bestIdx = -1;
+    int bestScore = -999999;
+    for (int i = 0; i < combined.size(); ++i) {
+        if (combined[i].installable && combined[i].kind != "webpage" && combined[i].installScore > bestScore) {
+            bestScore = combined[i].installScore;
+            bestIdx = i;
+        }
+    }
+    if (bestIdx >= 0)
+        combined[bestIdx].bestMatch = true;
+
+    // Group contiguously by Discover category order so ListView.section renders clean category headers,
+    // while keeping results sorted best-first inside every category!
+    std::stable_sort(combined.begin(), combined.end(), [](const SearchResult &a, const SearchResult &b) {
+        const int catA = Parsers::searchCategoryOrder(a.category);
+        const int catB = Parsers::searchCategoryOrder(b.category);
+        if (catA != catB)
+            return catA < catB;
+        if (a.installScore != b.installScore)
+            return a.installScore > b.installScore;
+        return false;
+    });
+
     m_mergedResults = combined;
+
+    // Build dynamic category pills with counts for every non-empty category.
+    QHash<QString, int> counts;
+    int installableTotal = 0;
+    for (const auto &item : m_mergedResults) {
+        counts[item.category] += 1;
+        if (item.installable)
+            ++installableTotal;
+    }
+
+    m_searchCategories.clear();
+    if (!m_mergedResults.isEmpty()) {
+        m_searchCategories.append(QVariantMap{
+            {"key", QStringLiteral("all")},
+            {"label", tr("All")},
+            {"count", installableTotal > 0 ? installableTotal : m_mergedResults.size()},
+        });
+        static const QStringList kCatOrder = {
+            "downloads", "native", "flatpak", "portable", "websites", "unavailable"
+        };
+        for (const QString &cat : kCatOrder) {
+            const int c = counts.value(cat, 0);
+            if (c <= 0)
+                continue;
+            QString shortLabel;
+            if (cat == "downloads") shortLabel = tr("Downloads");
+            else if (cat == "native") shortLabel = tr("Native Fedora");
+            else if (cat == "flatpak") shortLabel = tr("Flatpak");
+            else if (cat == "portable") shortLabel = tr("AppImage & Packages");
+            else if (cat == "websites") shortLabel = tr("Websites");
+            else if (cat == "unavailable") shortLabel = tr("Unavailable");
+            m_searchCategories.append(QVariantMap{
+                {"key", cat},
+                {"label", shortLabel},
+                {"count", c},
+            });
+        }
+    }
+
+    if (m_categoryFilter != "all" && counts.value(m_categoryFilter, 0) == 0) {
+        m_categoryFilter = QStringLiteral("all");
+        emit categoryFilterChanged();
+    }
+
+    applyCategoryFilterToSearchCache();
+}
+
+void Backend::applyCategoryFilterToSearchCache() {
     m_searchResultsCache.clear();
     m_searchResultsCache.reserve(m_mergedResults.size());
-    for (const auto &item : m_mergedResults)
+    bool hasInstallable = false;
+    for (const auto &item : m_mergedResults) {
+        if (item.installable) {
+            hasInstallable = true;
+            break;
+        }
+    }
+    for (const auto &item : m_mergedResults) {
+        if (m_categoryFilter == "all") {
+            // Keep broken/unavailable repos out of "All" when we already have installable matches
+            // (they remain one click away in the "Unavailable" category chip).
+            if (hasInstallable && !item.installable)
+                continue;
+        } else if (item.category != m_categoryFilter) {
+            continue;
+        }
         m_searchResultsCache.append(item.toVariantMap());
+    }
     emit searchResultsChanged();
 }
 
@@ -1925,9 +2450,10 @@ void Backend::checkUpdates(bool silent) {
         return;
 
     m_silentUpdateCheck = silent;
-    if (!silent)
+    if (!silent) {
         clearError();
-    reconcileSystemState();
+        reconcileSystemState();
+    }
 
     QStringList repoNames;
     QStringList flatpakIds;
@@ -1938,9 +2464,11 @@ void Backend::checkUpdates(bool silent) {
         if (app.missingFromSystem)
             continue;
         if ((app.source == "repo" || app.source == "copr") &&
-            app.installMode != "archive_pkg" && app.installMode != "deb_pkg" && app.installMode != "appimage_pkg") {
+            app.installMode != "archive_pkg" && app.installMode != "deb_pkg" &&
+            app.installMode != "appimage_pkg" && app.installMode != "flatpak_pkg") {
             repoNames.append(app.packageId.isEmpty() ? app.name : app.packageId);
-        } else if (app.source == "flatpak" || app.kind == "flatpak") {
+        } else if ((app.source == "flatpak" || app.kind == "flatpak") &&
+                   app.installMode != "flatpak_pkg" && app.installMode != "flatpak_local") {
             if (!m_skipFlatpakUpdates)
                 flatpakIds.append(app.packageId.isEmpty() ? app.name : app.packageId);
         } else if (app.source == "github") {
@@ -1978,14 +2506,23 @@ void Backend::checkUpdates(bool silent) {
             finishUpdateLeg();
         } else {
             auto *proc = new QProcess(this);
-            connect(proc, &QProcess::finished, this, [this, proc, silent](int code, QProcess::ExitStatus status) {
+            proc->setStandardInputFile(QProcess::nullDevice());
+            auto *timeout = new QTimer(proc);
+            timeout->setSingleShot(true);
+            connect(timeout, &QTimer::timeout, proc, [proc]() {
+                if (proc->state() != QProcess::NotRunning)
+                    proc->kill();
+            });
+            connect(proc, &QProcess::finished, this, [this, proc, timeout, silent](int code, QProcess::ExitStatus status) {
+                timeout->stop();
                 proc->deleteLater();
                 // dnf check-upgrade returns 0 (no updates) or 100 (updates available).
                 if (status == QProcess::NormalExit && (code == 0 || code == 100)) {
                     const auto updates = Parsers::parseDnfCheckUpgrade(QString::fromUtf8(proc->readAllStandardOutput()));
                     for (auto &app : m_manifest.apps()) {
                         if ((app.source != "repo" && app.source != "copr") || app.missingFromSystem ||
-                            app.installMode == "archive_pkg" || app.installMode == "deb_pkg" || app.installMode == "appimage_pkg") {
+                            app.installMode == "archive_pkg" || app.installMode == "deb_pkg" ||
+                            app.installMode == "appimage_pkg" || app.installMode == "flatpak_pkg") {
                             continue;
                         }
                         const QString pkgKey = app.packageId.isEmpty() ? app.name : app.packageId;
@@ -2011,6 +2548,7 @@ void Backend::checkUpdates(bool silent) {
             QStringList cuArgs = {"check-upgrade", "-q"};
             if (silent)
                 cuArgs.prepend("-C");
+            timeout->start(25000);
             proc->start(dnf, cuArgs);
         }
     }
@@ -2021,7 +2559,15 @@ void Backend::checkUpdates(bool silent) {
             finishUpdateLeg();
         } else {
             auto *proc = new QProcess(this);
-            connect(proc, &QProcess::finished, this, [this, proc](int code, QProcess::ExitStatus status) {
+            proc->setStandardInputFile(QProcess::nullDevice());
+            auto *timeout = new QTimer(proc);
+            timeout->setSingleShot(true);
+            connect(timeout, &QTimer::timeout, proc, [proc]() {
+                if (proc->state() != QProcess::NotRunning)
+                    proc->kill();
+            });
+            connect(proc, &QProcess::finished, this, [this, proc, timeout](int code, QProcess::ExitStatus status) {
+                timeout->stop();
                 proc->deleteLater();
                 if (status == QProcess::NormalExit && code == 0) {
                     const auto updates = Parsers::parseFlatpakUpdatesOutput(QString::fromUtf8(proc->readAllStandardOutput()));
@@ -2044,6 +2590,7 @@ void Backend::checkUpdates(bool silent) {
                 }
                 finishUpdateLeg();
             });
+            timeout->start(25000);
             proc->start(flatpak, {"remote-ls", "--updates", "--columns=application,version"});
         }
     }
@@ -2100,7 +2647,6 @@ bool Backend::setOnlineSource(const QString &id, const QString &rawInput) {
         if (app.id != id)
             continue;
         app.githubRepo = parsed.githubRepo;
-        app.aurPkgbase = parsed.aurPkgbase;
         app.updateFeedUrl = parsed.updateFeedUrl;
         app.updateSourceLabel = parsed.sourceLabel;
         app.updateUrl.clear();
@@ -2119,17 +2665,17 @@ bool Backend::setOnlineSource(const QString &id, const QString &rawInput) {
 
 void Backend::checkOnlineUpdateForApp(const QString &appId, bool partOfBatch) {
     auto finish = [this, appId, partOfBatch]() {
-        m_manifest.save();
-        notifyInstalledAppsChanged();
         if (partOfBatch) {
             finishUpdateLeg();
-        } else {
-            const auto found = m_manifest.find(appId);
-            if (found.has_value() && found->updateAvailable) {
-                const QString msg = tr("Newer version of %1 available: %2 (installed: %3)")
-                                        .arg(found->displayName, found->latestVersion, found->installedVersion);
-                showToast(msg, true, true, tr("Parcel: Update Available"));
-            }
+            return;
+        }
+        m_manifest.save();
+        notifyInstalledAppsChanged();
+        const auto found = m_manifest.find(appId);
+        if (found.has_value() && found->updateAvailable) {
+            const QString msg = tr("Newer version of %1 available: %2 (installed: %3)")
+                                    .arg(found->displayName, found->latestVersion, found->installedVersion);
+            showToast(msg, true, true, tr("Parcel: Update Available"));
         }
     };
 
@@ -2139,69 +2685,101 @@ void Backend::checkOnlineUpdateForApp(const QString &appId, bool partOfBatch) {
         return;
     }
 
-    // Enrich metadata from installed directory (/opt/<slug> or ~/.local/opt/<slug>) if missing.
-    for (auto &app : m_manifest.apps()) {
-        if (app.id != appId)
-            continue;
-        if (!app.url.isEmpty() && app.githubRepo.isEmpty())
-            app.githubRepo = Parsers::parseGithubRepoReference(app.url);
+    auto continueCheck = [this, appId, finish]() {
+        const auto curOpt = m_manifest.find(appId);
+        if (!curOpt.has_value()) {
+            finish();
+            return;
+        }
+        const ParcelApp app = *curOpt;
+        const QString pref = preferredKindForApp(app);
 
-        if (app.updateFeedUrl.isEmpty() || app.githubRepo.isEmpty() || app.url.isEmpty()) {
-            const QString slug = Parsers::sanitizeSlug(app.name);
-            QStringList dirs;
-            if (!app.binaryPath.isEmpty() && QFileInfo(app.binaryPath).isDir())
-                dirs.append(app.binaryPath);
-            dirs << (QDir::homePath() + "/.local/opt/" + slug) << ("/opt/" + slug);
+        if (!app.updateFeedUrl.isEmpty()) {
+            checkUpdateFeedForApp(appId, app.updateFeedUrl, pref, [this, appId, finish](bool ok) {
+                if (ok) {
+                    finish();
+                    return;
+                }
+                autoDiscoverOnlineSourceForApp(appId, finish);
+            });
+            return;
+        }
+
+        if (!app.githubRepo.isEmpty()) {
+            checkGithubReleaseForApp(appId, app.githubRepo, pref, [this, appId, finish](bool ok) {
+                if (ok) {
+                    finish();
+                    return;
+                }
+                autoDiscoverOnlineSourceForApp(appId, finish);
+            });
+            return;
+        }
+
+        autoDiscoverOnlineSourceForApp(appId, finish);
+    };
+
+    // Enrich metadata from installed directory (/opt/<slug> or ~/.local/opt/<slug>) off the UI thread.
+    ParcelApp snapshot = *foundOpt;
+    if (!snapshot.url.isEmpty() && snapshot.githubRepo.isEmpty()) {
+        for (auto &app : m_manifest.apps()) {
+            if (app.id == appId) {
+                app.githubRepo = Parsers::parseGithubRepoReference(app.url);
+                snapshot.githubRepo = app.githubRepo;
+                break;
+            }
+        }
+    }
+
+    const bool needsDirScan = snapshot.updateFeedUrl.isEmpty() || snapshot.githubRepo.isEmpty() || snapshot.url.isEmpty();
+    if (needsDirScan) {
+        const QString slug = Parsers::sanitizeSlug(snapshot.name);
+        QStringList dirs;
+        if (!snapshot.binaryPath.isEmpty() && QFileInfo(snapshot.binaryPath).isDir())
+            dirs.append(snapshot.binaryPath);
+        dirs << (QDir::homePath() + "/.local/opt/" + slug) << ("/opt/" + slug);
+
+        auto scanDirs = [dirs]() -> DirMetadataHints {
             for (const QString &d : dirs) {
-                if (!QDir(d).exists())
+                if (QDir(d).exists())
+                    return PackageInspector::inspectInstalledDirMetadata(d);
+            }
+            return {};
+        };
+
+        auto applyHints = [this, appId](const DirMetadataHints &hints) {
+            for (auto &app : m_manifest.apps()) {
+                if (app.id != appId)
                     continue;
-                const auto hints = PackageInspector::inspectInstalledDirMetadata(d);
                 if (!hints.updateFeedUrl.isEmpty() && app.updateFeedUrl.isEmpty()) app.updateFeedUrl = hints.updateFeedUrl;
                 if (!hints.githubRepo.isEmpty() && app.githubRepo.isEmpty()) app.githubRepo = hints.githubRepo;
                 if (!hints.homepageUrl.isEmpty() && app.url.isEmpty()) app.url = hints.homepageUrl;
                 break;
             }
+        };
+
+        if (m_asyncQueries) {
+            QPointer<Backend> self(this);
+            QThread *worker = QThread::create([self, scanDirs, applyHints, continueCheck]() {
+                const auto hints = scanDirs();
+                if (!self)
+                    return;
+                QMetaObject::invokeMethod(self, [self, hints, applyHints, continueCheck]() {
+                    if (!self)
+                        return;
+                    applyHints(hints);
+                    continueCheck();
+                }, Qt::QueuedConnection);
+            });
+            connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+            worker->start();
+            return;
         }
-        break;
+
+        applyHints(scanDirs());
     }
 
-    const ParcelApp app = m_manifest.find(appId).value();
-    const QString pref = preferredKindForApp(app);
-
-    if (!app.updateFeedUrl.isEmpty()) {
-        checkUpdateFeedForApp(appId, app.updateFeedUrl, pref, [this, appId, finish](bool ok) {
-            if (ok) {
-                finish();
-                return;
-            }
-            autoDiscoverOnlineSourceForApp(appId, finish);
-        });
-        return;
-    }
-
-    if (!app.githubRepo.isEmpty()) {
-        checkGithubReleaseForApp(appId, app.githubRepo, pref, [this, appId, finish](bool ok) {
-            if (ok) {
-                finish();
-                return;
-            }
-            autoDiscoverOnlineSourceForApp(appId, finish);
-        });
-        return;
-    }
-
-    if (!app.aurPkgbase.isEmpty()) {
-        checkAurForLocalApp(appId, app.aurPkgbase, [this, appId, finish](bool ok) {
-            if (ok) {
-                finish();
-                return;
-            }
-            autoDiscoverOnlineSourceForApp(appId, finish);
-        });
-        return;
-    }
-
-    autoDiscoverOnlineSourceForApp(appId, finish);
+    continueCheck();
 }
 
 void Backend::checkUpdateFeedForApp(const QString &appId, const QString &feedUrl, const QString &preferKind,
@@ -2266,33 +2844,6 @@ void Backend::checkGithubReleaseForApp(const QString &appId, const QString &repo
                     app.latestVersion = latest;
                     app.updateAvailable = !app.installedVersion.isEmpty() && Parsers::compareVersions(app.installedVersion, latest) < 0;
                     app.updateUrl = app.updateAvailable ? rel.downloadUrl : QString();
-                    app.updateSourceLabel = lbl;
-                    app.updateNote = app.updateAvailable
-                                         ? tr("Update available: %1 (%2)").arg(latest, lbl)
-                                         : tr("Up to date (%1)").arg(lbl);
-                }
-                onDone(true);
-                return;
-            }
-        }
-        onDone(false);
-    });
-}
-
-void Backend::checkAurForLocalApp(const QString &appId, const QString &pkgbase, const std::function<void(bool)> &onDone) {
-    QNetworkReply *reply = m_network.get(makeRequest(QUrl("https://aur.archlinux.org/rpc/v5/info/" + QString::fromUtf8(QUrl::toPercentEncoding(pkgbase)))));
-    connect(reply, &QNetworkReply::finished, this, [this, reply, appId, pkgbase, onDone]() {
-        reply->deleteLater();
-        if (reply->error() == QNetworkReply::NoError) {
-            const auto versions = Parsers::parseAurInfoVersions(reply->readAll());
-            if (versions.contains(pkgbase)) {
-                const QString latest = cleanShortVersion(versions.value(pkgbase));
-                const QString lbl = QString("AUR (%1)").arg(pkgbase);
-                for (auto &app : m_manifest.apps()) {
-                    if (app.id != appId) continue;
-                    app.aurPkgbase = pkgbase;
-                    app.latestVersion = latest;
-                    app.updateAvailable = !app.installedVersion.isEmpty() && Parsers::compareVersions(app.installedVersion, latest) < 0;
                     app.updateSourceLabel = lbl;
                     app.updateNote = app.updateAvailable
                                          ? tr("Update available: %1 (%2)").arg(latest, lbl)
@@ -2456,7 +3007,7 @@ void Backend::installApp(const QVariantMap &item) {
     else if (kind == "deb") defaultMode = QStringLiteral("deb_local");
     else if (kind == "rpm") defaultMode = QStringLiteral("rpm_local");
     else if (kind == "appimage") defaultMode = QStringLiteral("appimage_local");
-    else if (kind == "flatpak" || kind == "flatpakref") defaultMode = QStringLiteral("flatpak_user");
+    else if (kind == "flatpak" || kind == "flatpakbundle" || kind == "flatpakref") defaultMode = QStringLiteral("flatpak_user");
 
     installAppWithOptions(item, defaultMode, m_defaultAddToMenu, QStringLiteral("Auto (Recommended)"));
 }
@@ -2490,7 +3041,6 @@ void Backend::installAppWithOptions(const QVariantMap &item,
     op.githubRepo = item.value("githubRepo").toString();
     if (op.githubRepo.isEmpty() && op.source == "github" && op.repository.contains('/'))
         op.githubRepo = op.repository;
-    op.aurPkgbase = item.value("aurPkgbase").toString();
     op.updateFeedUrl = item.value("updateFeedUrl").toString();
     op.updateSourceLabel = item.value("updateSourceLabel").toString();
     op.version = item.value("version").toString();
@@ -2505,14 +3055,33 @@ void Backend::installAppWithOptions(const QVariantMap &item,
             setError(tr("Unsupported package file: %1").arg(QFileInfo(localFile).fileName()));
             return;
         }
-        const auto csum = PackageInspector::verifyFileSha256(localFile);
-        if (csum.mismatch) {
-            setError(tr("Aborted: %1").arg(csum.summary));
-            appendLog("ERROR: " + csum.summary + "\n");
+        const QFileInfo lfi(localFile);
+        const QString absLocal = lfi.absoluteFilePath();
+        bool checksumMismatch = false;
+        bool checksumVerified = false;
+        QString checksumSummary;
+        QString checksumHex;
+        if (const auto it = m_inspectCache.constFind(absLocal);
+            it != m_inspectCache.cend() && it->sizeBytes == lfi.size() &&
+            it->lastModifiedMs == lfi.lastModified().toMSecsSinceEpoch()) {
+            checksumMismatch = it->info.value("checksumMismatch").toBool();
+            checksumVerified = it->info.value("checksumVerified").toBool();
+            checksumSummary = it->info.value("checksumSummary").toString();
+            checksumHex = it->info.value("sha256").toString();
+        } else {
+            const auto csum = PackageInspector::verifyFileSha256(localFile);
+            checksumMismatch = csum.mismatch;
+            checksumVerified = csum.verified;
+            checksumSummary = csum.summary;
+            checksumHex = csum.actualSha256;
+        }
+        if (checksumMismatch) {
+            setError(tr("Aborted: %1").arg(checksumSummary));
+            appendLog("ERROR: " + checksumSummary + "\n");
             return;
         }
-        if (csum.verified)
-            appendLog(csum.summary + " (" + csum.actualSha256.left(16) + "…)\n");
+        if (checksumVerified)
+            appendLog(checksumSummary + " (" + checksumHex.left(16) + "…)\n");
         if (op.id.isEmpty()) op.id = parsed.id;
         if (op.name.isEmpty()) op.name = parsed.name;
         if (op.displayName.isEmpty()) op.displayName = parsed.displayName;
@@ -2525,9 +3094,14 @@ void Backend::installAppWithOptions(const QVariantMap &item,
         } else if (op.kind == "pkg") {
             op.source = "local-pkg";
             op.repository = "local";
-        } else if (op.kind == "flatpakref") {
-            op.source = "flatpak";
-            op.repository = "flathub";
+        } else if (op.kind == "flatpakbundle" || op.kind == "flatpakref") {
+            if (op.installMode == "flatpak_pkg" || op.installMode == "flatpak_local") {
+                op.source = "local";
+                op.repository = op.kind;
+            } else {
+                op.source = "flatpak";
+                op.repository = (op.kind == "flatpakbundle") ? QStringLiteral("flatpak-bundle") : QStringLiteral("flathub");
+            }
         } else {
             op.source = "local";
             op.repository = op.kind;
@@ -2565,8 +3139,9 @@ void Backend::installAppWithOptions(const QVariantMap &item,
     op.needsSudo = (op.source == "repo" || op.source == "copr" || op.source == "local-pkg" ||
                     op.installMode == "archive_pkg" || op.installMode == "deb_pkg" ||
                     op.installMode == "rpm_pkg" || op.installMode == "appimage_pkg" ||
-                    op.installMode == "flatpak_system" ||
-                    ((op.source == "flatpak" || op.kind == "flatpak" || op.kind == "flatpakref") && !flatpakAvailable()));
+                    op.installMode == "flatpak_pkg" || op.installMode == "flatpak_system" ||
+                    ((op.source == "flatpak" || op.kind == "flatpak" || op.kind == "flatpakbundle" || op.kind == "flatpakref") &&
+                     op.installMode != "flatpak_local" && !flatpakAvailable()));
 
     enqueueOperation(op);
 }
@@ -2592,7 +3167,6 @@ void Backend::updateApp(const QString &id) {
     op.url = app.url;
     op.downloadUrl = app.updateUrl;
     op.githubRepo = app.githubRepo;
-    op.aurPkgbase = app.aurPkgbase;
     op.coprProject = app.coprProject;
     op.updateFeedUrl = app.updateFeedUrl;
     op.updateSourceLabel = app.updateSourceLabel;
@@ -2607,7 +3181,8 @@ void Backend::updateApp(const QString &id) {
 
     op.needsSudo = (op.source == "repo" || op.source == "copr" ||
                     op.installMode == "archive_pkg" || op.installMode == "deb_pkg" ||
-                    op.installMode == "appimage_pkg" || op.installMode == "flatpak_system");
+                    op.installMode == "appimage_pkg" || op.installMode == "flatpak_pkg" ||
+                    op.installMode == "flatpak_system");
     enqueueOperation(op);
 }
 
@@ -2636,20 +3211,21 @@ QString Backend::describeUninstall(const QString &id) const {
     if (app.missingFromSystem)
         return tr("Remove %1 from Parcel's list? It is no longer installed on the system.").arg(app.displayName);
 
-    if (app.source == "flatpak" || app.kind == "flatpak" || app.kind == "flatpakref") {
+    if (app.installMode == "archive_pkg" || app.installMode == "deb_pkg" ||
+        app.installMode == "rpm_pkg" || app.installMode == "appimage_pkg" ||
+        app.installMode == "flatpak_pkg") {
+        return tr("Remove native Fedora RPM package '%1' and unused dependencies via dnf remove.").arg(app.packageId.isEmpty() ? app.name : app.packageId);
+    }
+    if (app.installMode == "archive_local" || app.installMode == "deb_local" || app.installMode == "rpm_local" ||
+        app.installMode == "flatpak_local" || (app.binaryPath.contains("/.local/opt/"))) {
+        return tr("Delete local installation directory (%1), CLI symlinks in ~/.local/bin, user icons, and launcher entry.")
+            .arg(app.binaryPath.isEmpty() ? (QDir::homePath() + "/.local/opt/" + app.name) : app.binaryPath);
+    }
+    if (app.source == "flatpak" || app.kind == "flatpak" || app.kind == "flatpakbundle" || app.kind == "flatpakref") {
         const QString fpId = app.packageId.isEmpty() ? app.name : app.packageId;
         return app.installMode == "flatpak_system"
                    ? tr("Uninstall system-wide Flatpak '%1' via flatpak uninstall --system.").arg(fpId)
                    : tr("Uninstall user Flatpak '%1' via flatpak uninstall --user.").arg(fpId);
-    }
-    if (app.installMode == "archive_pkg" || app.installMode == "deb_pkg" ||
-        app.installMode == "rpm_pkg" || app.installMode == "appimage_pkg") {
-        return tr("Remove native Fedora RPM package '%1' and unused dependencies via dnf remove.").arg(app.packageId.isEmpty() ? app.name : app.packageId);
-    }
-    if (app.installMode == "archive_local" || app.installMode == "deb_local" || app.installMode == "rpm_local" ||
-        (app.binaryPath.contains("/.local/opt/"))) {
-        return tr("Delete local installation directory (%1), CLI symlinks in ~/.local/bin, user icons, and launcher entry.")
-            .arg(app.binaryPath.isEmpty() ? (QDir::homePath() + "/.local/opt/" + app.name) : app.binaryPath);
     }
     if (app.kind == "appimage" || app.source == "github" || app.source == "local") {
         return tr("Remove the installed AppImage, command symlink in ~/.local/bin, extracted icon, and launcher entry for %1.")
@@ -2745,6 +3321,32 @@ bool Backend::canRemoveMenuEntry(const QString &id) const {
 }
 
 void Backend::scanDuplicateMenuEntries() {
+    if (m_asyncQueries) {
+        if (m_scanningDuplicateMenus)
+            return;
+        m_scanningDuplicateMenus = true;
+        QPointer<Backend> self(this);
+        QThread *worker = QThread::create([self]() {
+            QVariantList list;
+            for (const auto &entry : MenuManager::scanDuplicateAndBrokenEntries())
+                list.append(entry.toVariantMap());
+            if (!self)
+                return;
+            QMetaObject::invokeMethod(self, [self, list]() {
+                if (!self)
+                    return;
+                self->m_scanningDuplicateMenus = false;
+                if (self->m_duplicateMenuEntries != list) {
+                    self->m_duplicateMenuEntries = list;
+                    emit self->duplicateMenuEntriesChanged();
+                }
+            }, Qt::QueuedConnection);
+        });
+        connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+        worker->start();
+        return;
+    }
+
     QVariantList list;
     for (const auto &entry : MenuManager::scanDuplicateAndBrokenEntries())
         list.append(entry.toVariantMap());
@@ -2811,104 +3413,25 @@ int Backend::removeDuplicateMenuEntriesForApp(const QString &id) {
     return removed.size();
 }
 
-bool Backend::toggleWaylandFlags(const QString &id, bool enabled) {
-    clearError();
-    const auto found = m_manifest.find(id);
-    if (!found.has_value())
-        return false;
-    ParcelApp app = *found;
-    if (app.desktopPath.isEmpty() || !QFileInfo::exists(app.desktopPath)) {
-        setError(tr("Add %1 to the app launcher first before toggling Wayland flags.").arg(app.displayName));
-        return false;
-    }
-
-    const auto res = MenuManager::setWaylandFlag(app.desktopPath, enabled);
-    if (!res.ok) {
-        setError(res.error);
-        return false;
-    }
-    app.desktopPath = res.desktopPath;
-    app.waylandForced = enabled;
-    app.inMenu = true;
-    m_manifest.upsert(app);
-    m_manifest.save();
-    scanDuplicateMenuEntries();
-    notifyInstalledAppsChanged();
-
-    const QString msg = enabled
-                            ? tr("Enabled native Wayland (--ozone-platform-hint=auto) for %1").arg(app.displayName)
-                            : tr("Disabled forced Wayland flag for %1").arg(app.displayName);
-    appendLog(msg + " (" + app.desktopPath + ")\n");
-    setStatus(msg);
-    showToast(msg, false, false);
-    return true;
-}
-
-QString Backend::readAppPkgbuild(const QString &id) const {
-    const auto found = m_manifest.find(id);
-    if (!found.has_value() || found->pkgbuildPath.isEmpty())
-        return {};
-    QFile f(QDir(found->pkgbuildPath).filePath("PKGBUILD"));
-    if (!f.exists() || !f.open(QIODevice::ReadOnly | QIODevice::Text))
-        return {};
-    return QString::fromUtf8(f.readAll());
-}
-
-bool Backend::saveAppPkgbuild(const QString &id, const QString &contents) {
-    clearError();
-    const auto found = m_manifest.find(id);
-    if (!found.has_value() || found->pkgbuildPath.isEmpty()) {
-        setError(tr("No PKGBUILD directory tracked for this app."));
-        return false;
-    }
-    const QString pbPath = QDir(found->pkgbuildPath).filePath("PKGBUILD");
-    QSaveFile f(pbPath);
-    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate) ||
-        f.write(contents.toUtf8()) < 0 || !f.commit()) {
-        setError(tr("Could not save %1").arg(pbPath));
-        return false;
-    }
-    appendLog("Updated PKGBUILD: " + pbPath + "\n");
-    setStatus(tr("Saved PKGBUILD changes"));
-    return true;
-}
-
 QVariantMap Backend::lintAppPackage(const QString &id) {
     clearError();
     const auto found = m_manifest.find(id);
     if (!found.has_value())
         return {{"ok", false}, {"errors", QStringList{tr("App not found.")}}};
 
-    if (!found->specPath.isEmpty()) {
-        const QFileInfoList specs = QDir(found->specPath).entryInfoList({"*.spec"}, QDir::Files);
-        const QString spPath = specs.isEmpty() ? QString() : specs.first().absoluteFilePath();
-        const QFileInfoList built = QDir(found->specPath + "/RPMS").entryInfoList({"*.rpm"}, QDir::Files, QDir::Time);
-        const QString rpmPath = built.isEmpty() ? QString() : built.first().absoluteFilePath();
-        const auto rep = PackageInspector::lintRpmPackage(spPath, rpmPath);
-        appendLog(QString("\n=== RPM Lint report for %1 (%2 errors, %3 warnings) ===\n")
-                      .arg(found->displayName).arg(rep.errors.size()).arg(rep.warnings.size()));
-        if (!rep.rawOutput.isEmpty())
-            appendLog(rep.rawOutput + "\n");
-        return rep.toVariantMap();
-    }
-
-    if (found->pkgbuildPath.isEmpty())
+    if (found->specPath.isEmpty())
         return {{"ok", false}, {"errors", QStringList{tr("No RPM .spec directory tracked for this app.")}}};
-    const QString pbPath = QDir(found->pkgbuildPath).filePath("PKGBUILD");
-    const QFileInfoList built = QDir(found->pkgbuildPath).entryInfoList({"*.pkg.tar.*"}, QDir::Files, QDir::Time);
-    const QString pkgPath = built.isEmpty() ? QString() : built.first().absoluteFilePath();
-    const auto rep = PackageInspector::lintArchPackage(pbPath, pkgPath);
-    appendLog(QString("\n=== Lint report for %1 (%2 errors, %3 warnings) ===\n")
+
+    const QFileInfoList specs = QDir(found->specPath).entryInfoList({"*.spec"}, QDir::Files);
+    const QString spPath = specs.isEmpty() ? QString() : specs.first().absoluteFilePath();
+    const QFileInfoList built = QDir(found->specPath + "/RPMS").entryInfoList({"*.rpm"}, QDir::Files, QDir::Time);
+    const QString rpmPath = built.isEmpty() ? QString() : built.first().absoluteFilePath();
+    const auto rep = PackageInspector::lintRpmPackage(spPath, rpmPath);
+    appendLog(QString("\n=== RPM Lint report for %1 (%2 errors, %3 warnings) ===\n")
                   .arg(found->displayName).arg(rep.errors.size()).arg(rep.warnings.size()));
     if (!rep.rawOutput.isEmpty())
         appendLog(rep.rawOutput + "\n");
     return rep.toVariantMap();
-}
-
-QString Backend::previewPkgbuildForItem(const QVariantMap &item,
-                                        const QString &installMode,
-                                        const QString &menuCategory) const {
-    return previewSpecForItem(item, installMode, menuCategory);
 }
 
 void Backend::rollbackApp(const QString &id) {
@@ -2939,7 +3462,6 @@ void Backend::rollbackApp(const QString &id) {
     op.updateFeedUrl = app.updateFeedUrl;
     op.version = app.previousVersion;
     op.localPath = app.previousPkgPath;
-    op.pkgbuildPath = app.pkgbuildPath;
     op.specPath = app.specPath;
     op.needsSudo = true;
 
@@ -2965,7 +3487,7 @@ QVariantMap Backend::inspectDroppedFile(const QString &filePathOrUrl) {
 
     QString sourceTag = QStringLiteral("local");
     if (info.kind == "rpm" || info.kind == "pkg") sourceTag = QStringLiteral("local-pkg");
-    else if (info.kind == "flatpakref") sourceTag = QStringLiteral("flatpak");
+    else if (info.kind == "flatpakref" || info.kind == "flatpakbundle") sourceTag = QStringLiteral("flatpak");
 
     const bool hasDnf = !FedoraTools::findDnfBinary().isEmpty();
     const bool hasBsdtar = !QStandardPaths::findExecutable("bsdtar").isEmpty();
@@ -2997,7 +3519,9 @@ QVariantMap Backend::inspectDroppedFile(const QString &filePathOrUrl) {
         {"sizeLabel", Parsers::formatByteSize(fi.size())},
         {"modifiedAt", fi.lastModified().toUTC().toString(Qt::ISODate)},
         {"installedByParcel", m_manifest.contains(info.id)},
-        {"installedOnSystem", m_systemPackages.contains(info.name)},
+        {"installedOnSystem", (info.kind == "flatpakbundle" || info.kind == "flatpakref")
+                                  ? m_systemFlatpaks.contains(info.name)
+                                  : m_systemPackages.contains(info.name)},
         {"installable", evalItem.installable},
         {"unavailableReason", evalItem.unavailableReason},
         {"installScore", evalItem.installScore},
@@ -3063,10 +3587,8 @@ void Backend::refreshMaintenanceInfo() {
             {"orphanPackages", orphans},
             {"dnfCacheBytes", dnfCacheBytes},
             {"dnfCacheLabel", Parsers::formatByteSize(dnfCacheBytes)},
-            {"pacmanCacheBytes", dnfCacheBytes},
-            {"pacmanCacheLabel", Parsers::formatByteSize(dnfCacheBytes)},
-            {"yayCacheBytes", parcelBuildCacheBytes},
-            {"yayCacheLabel", Parsers::formatByteSize(parcelBuildCacheBytes)},
+            {"buildCacheBytes", parcelBuildCacheBytes},
+            {"buildCacheLabel", Parsers::formatByteSize(parcelBuildCacheBytes)},
             {"snapperAvailable", snapperAvail},
             {"rpmlintAvailable", rpmlintAvail},
             {"rpmbuildAvailable", rpmbuildAvail},
@@ -3168,421 +3690,6 @@ void Backend::createSystemSnapshot(const QString &description) {
     enqueueOperation(op);
 }
 
-QVariantMap Backend::exportToAurPackage(const QString &id, const QString &overrideDownloadUrl) {
-    clearError();
-    const auto found = m_manifest.find(id);
-    if (!found.has_value()) {
-        setError(tr("App not found in Parcel manifest"));
-        return {{"ok", false}, {"error", tr("App not found in Parcel manifest")}};
-    }
-    const ParcelApp &app = *found;
-    if (app.missingFromSystem) {
-        setError(tr("Reinstall and verify %1 before exporting for the AUR.").arg(app.displayName));
-        return {{"ok", false}, {"error", tr("Package is not currently installed")}};
-    }
-    if (app.pkgbuildPath.isEmpty() || !QFileInfo::exists(QDir(app.pkgbuildPath).filePath("PKGBUILD"))) {
-        setError(tr("%1 was not built from a Parcel PKGBUILD. Convert it to a native Arch package first.").arg(app.displayName));
-        return {{"ok", false}, {"error", tr("No verified PKGBUILD found")}};
-    }
-
-    const QString exportRoot = m_manifest.dataDir() + "/aur-exports";
-    const QString pkgName = app.packageId.isEmpty() ? app.name : app.packageId;
-    const QString effectiveDlUrl = !overrideDownloadUrl.trimmed().isEmpty() ? overrideDownloadUrl.trimmed() : app.downloadUrl;
-    const auto res = PackageInspector::exportAurPackage(
-        app.pkgbuildPath, exportRoot, pkgName, effectiveDlUrl, app.url, m_aurProfile.maintainerHeader());
-    if (!res.ok) {
-        setError(res.error);
-        return res.toVariantMap();
-    }
-
-    appendLog(QString("\n=== Exported AUR package '%1' ===\n").arg(res.aurPkgName));
-    appendLog("Directory: " + res.exportDir + "\n");
-    appendLog("PKGBUILD:  " + res.pkgbuildPath + "\n");
-    if (!res.srcinfoPath.isEmpty())
-        appendLog(".SRCINFO:  " + res.srcinfoPath + "\n");
-    if (!res.readmePath.isEmpty())
-        appendLog("Guide:     " + res.readmePath + "\n");
-
-    const QString msg = tr("Exported AUR package '%1' to %2").arg(res.aurPkgName, res.exportDir);
-    setStatus(msg);
-    showToast(msg, false, false);
-    return res.toVariantMap();
-}
-
-void Backend::saveAurAccount(const QString &username, const QString &maintainerName, const QString &email) {
-    clearError();
-    m_aurProfile.username = username.trimmed();
-    m_aurProfile.maintainerName = maintainerName.trimmed();
-    m_aurProfile.email = email.trimmed();
-    if (m_aurProfile.sshKeyPath.isEmpty())
-        m_aurProfile.sshKeyPath = AurPublisher::defaultSshKeyPath();
-
-    QString err;
-    if (!AurPublisher::saveProfile(m_manifest.dataDir(), m_aurProfile, &err)) {
-        setError(err);
-        return;
-    }
-    if (m_aurProfile.hasKey()) {
-        const QString backupPath = m_aurProfile.backupPath.isEmpty()
-                                       ? AurPublisher::defaultBackupFilePath(m_manifest.dataDir())
-                                       : m_aurProfile.backupPath;
-        if (AurPublisher::exportCredentialsBundle(m_aurProfile, backupPath)) {
-            m_aurProfile.backupPath = backupPath;
-            AurPublisher::saveProfile(m_manifest.dataDir(), m_aurProfile);
-        }
-    }
-    emit aurAccountChanged();
-    setStatus(tr("Saved AUR publishing profile"));
-}
-
-QVariantMap Backend::autoSetupAurAccount(const QString &username,
-                                         const QString &maintainerName,
-                                         const QString &email,
-                                         bool openRegisterPage) {
-    clearError();
-    const auto res = AurPublisher::autoSetupNewAccount(
-        m_manifest.dataDir(), username, maintainerName, email);
-    if (!res.ok) {
-        setError(res.error);
-        return res.toVariantMap();
-    }
-
-    m_aurProfile = res.profile;
-    m_aurTestStatus = tr("SSH key ready & copied to clipboard — paste it on aur.archlinux.org/register, then click Test Connection.");
-    emit aurAccountChanged();
-
-    copyAurPublicKey();
-    appendLog("\n=== AUR Account Auto-Setup ===\n");
-    appendLog(QString("SSH key:     %1 (%2)\n")
-                  .arg(m_aurProfile.sshKeyPath, res.keyGenerated ? "generated new Ed25519 key" : "reused existing key"));
-    appendLog("SSH config:  ~/.ssh/config updated for aur.archlinux.org\n");
-    if (!res.backupFile.isEmpty())
-        appendLog("Backup file: " + res.backupFile + " (mode 0600)\n");
-
-    if (openRegisterPage && qEnvironmentVariable("QT_QPA_PLATFORM") != "offscreen")
-        QDesktopServices::openUrl(QUrl(QStringLiteral("https://aur.archlinux.org/register")));
-
-    const QString msg = tr("AUR SSH key ready, backed up, and copied to clipboard");
-    setStatus(msg);
-    showToast(msg, false, false);
-    return res.toVariantMap();
-}
-
-void Backend::copyAurPublicKey() {
-    if (m_aurProfile.publicKey.trimmed().isEmpty()) {
-        setError(tr("No AUR SSH public key available yet. Run Auto-Setup first."));
-        return;
-    }
-    if (auto *cb = QGuiApplication::clipboard())
-        cb->setText(m_aurProfile.publicKey.trimmed());
-    setStatus(tr("Copied AUR SSH public key to clipboard"));
-}
-
-void Backend::testAurConnection() {
-    clearError();
-    if (m_aurTestingConnection)
-        return;
-    if (!m_aurProfile.hasKey()) {
-        setError(tr("No AUR SSH key configured yet. Click Auto-Setup New AUR Account first."));
-        return;
-    }
-    const QString ssh = QStandardPaths::findExecutable("ssh");
-    if (ssh.isEmpty()) {
-        setError(tr("ssh is not installed (install openssh)."));
-        return;
-    }
-
-    m_aurTestingConnection = true;
-    m_aurTestStatus = tr("Testing SSH connection to aur@aur.archlinux.org…");
-    emit aurAccountChanged();
-
-    auto *proc = new QProcess(this);
-    proc->setStandardInputFile(QProcess::nullDevice());
-    proc->setProcessChannelMode(QProcess::MergedChannels);
-    connect(proc, &QProcess::finished, this, [this, proc](int code, QProcess::ExitStatus status) {
-        const QString out = QString::fromUtf8(proc->readAllStandardOutput()).trimmed();
-        proc->deleteLater();
-        m_aurTestingConnection = false;
-
-        const bool ok = (status == QProcess::NormalExit && code == 0 &&
-                         (out.contains("Commands:") || out.contains("setup-repo") || out.contains("list-repos")));
-        if (ok) {
-            m_aurProfile.verified = true;
-            m_aurProfile.lastVerifiedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
-            AurPublisher::saveProfile(m_manifest.dataDir(), m_aurProfile);
-            m_aurTestStatus = tr("Connected to aur.archlinux.org — ready to publish packages!");
-            appendLog("AUR SSH test succeeded:\n" + out + "\n");
-            showToast(tr("AUR SSH connection verified"), false, false);
-        } else {
-            m_aurProfile.verified = false;
-            AurPublisher::saveProfile(m_manifest.dataDir(), m_aurProfile);
-            if (out.contains("Permission denied", Qt::CaseInsensitive)) {
-                m_aurTestStatus = tr("Key rejected by aur.archlinux.org — paste your SSH Public Key in your AUR account profile first.");
-            } else {
-                m_aurTestStatus = tr("SSH test failed: %1").arg(out.isEmpty() ? tr("could not reach aur.archlinux.org") : out.section('\n', 0, 1));
-            }
-            appendLog("AUR SSH test failed:\n" + out + "\n");
-        }
-        emit aurAccountChanged();
-    });
-
-    proc->start(ssh, {"-T",
-                      "-o", "BatchMode=yes",
-                      "-o", "StrictHostKeyChecking=accept-new",
-                      "-o", "ConnectTimeout=10",
-                      "-o", "IdentitiesOnly=yes",
-                      "-i", m_aurProfile.sshKeyPath,
-                      "aur@aur.archlinux.org",
-                      "help"});
-}
-
-QVariantMap Backend::exportAurCredentials(const QString &filePathOrUrl) {
-    clearError();
-    QString dest = filePathOrUrl.trimmed();
-    if (dest.startsWith("file://"))
-        dest = QUrl(dest).toLocalFile();
-    if (dest.isEmpty())
-        dest = AurPublisher::defaultBackupFilePath(m_manifest.dataDir());
-
-    QString err;
-    if (!AurPublisher::exportCredentialsBundle(m_aurProfile, dest, &err)) {
-        setError(err);
-        return {{"ok", false}, {"error", err}};
-    }
-
-    m_aurProfile.backupPath = dest;
-    AurPublisher::saveProfile(m_manifest.dataDir(), m_aurProfile);
-    emit aurAccountChanged();
-    appendLog("Exported AUR credentials backup (mode 0600): " + dest + "\n");
-    const QString msg = tr("Saved AUR credentials backup to %1").arg(dest);
-    setStatus(msg);
-    showToast(msg, false, false);
-    return {{"ok", true}, {"backupPath", dest}};
-}
-
-QVariantMap Backend::importAurCredentials(const QString &filePathOrUrl) {
-    clearError();
-    QString src = filePathOrUrl.trimmed();
-    if (src.startsWith("file://"))
-        src = QUrl(src).toLocalFile();
-    const auto res = AurPublisher::importCredentialsBundle(src, m_manifest.dataDir());
-    if (!res.ok) {
-        setError(res.error);
-        return res.toVariantMap();
-    }
-
-    m_aurProfile = res.profile;
-    m_aurTestStatus = tr("Imported AUR credentials & SSH key — click Test Connection to verify.");
-    emit aurAccountChanged();
-    appendLog("Imported AUR credentials from: " + src + "\n");
-    const QString msg = tr("Imported AUR account credentials (%1)").arg(
-        m_aurProfile.username.isEmpty() ? m_aurProfile.maintainerName : m_aurProfile.username);
-    setStatus(msg);
-    showToast(msg, false, false);
-    return res.toVariantMap();
-}
-
-void Backend::publishAppToAur(const QString &id, const QString &upstreamDownloadUrl, const QString &commitMessage) {
-    clearError();
-    if (m_busy || m_activeProcess) {
-        setError(tr("Another operation is currently running. Wait for it to finish before publishing."));
-        return;
-    }
-    const auto found = m_manifest.find(id);
-    if (!found.has_value()) {
-        setError(tr("App not found in Parcel manifest"));
-        return;
-    }
-    const ParcelApp &app = *found;
-    if (app.missingFromSystem) {
-        setError(tr("Verify that %1 is installed before publishing to the AUR.").arg(app.displayName));
-        return;
-    }
-    if (app.pkgbuildPath.isEmpty() || !QFileInfo::exists(QDir(app.pkgbuildPath).filePath("PKGBUILD"))) {
-        setError(tr("%1 must be converted to a native Arch package first.").arg(app.displayName));
-        return;
-    }
-    if (!m_aurProfile.hasKey()) {
-        setError(tr("Set up your AUR publishing account in Options before publishing."));
-        return;
-    }
-
-    const QString dlUrl = !upstreamDownloadUrl.trimmed().isEmpty() ? upstreamDownloadUrl.trimmed() : app.downloadUrl.trimmed();
-    if (!dlUrl.startsWith("https://") && !dlUrl.startsWith("http://")) {
-        setError(tr("The AUR requires a public http(s):// upstream download URL in source=(). Enter the release download URL and try again."));
-        return;
-    }
-
-    const QString git = QStandardPaths::findExecutable("git");
-    const QString ssh = QStandardPaths::findExecutable("ssh");
-    if (git.isEmpty() || ssh.isEmpty()) {
-        setError(tr("git and openssh are required to publish to the AUR."));
-        return;
-    }
-
-    const QString exportRoot = m_manifest.dataDir() + "/aur-exports";
-    const QString pkgName = app.packageId.isEmpty() ? app.name : app.packageId;
-    const auto exp = PackageInspector::exportAurPackage(
-        app.pkgbuildPath, exportRoot, pkgName, dlUrl, app.url, m_aurProfile.maintainerHeader());
-    if (!exp.ok) {
-        setError(exp.error);
-        return;
-    }
-    if (exp.srcinfoPath.isEmpty() || !QFileInfo::exists(exp.srcinfoPath)) {
-        setError(tr("Could not generate .SRCINFO (makepkg is required)."));
-        return;
-    }
-
-    // Save the upstream URL back onto the manifest entry for future updates/re-publishes.
-    if (app.downloadUrl != dlUrl) {
-        ParcelApp updated = app;
-        updated.downloadUrl = dlUrl;
-        m_manifest.upsert(updated);
-        m_manifest.save();
-        notifyInstalledAppsChanged();
-    }
-
-    auto shQ = [](QString s) {
-        s.replace('\'', "'\"'\"'");
-        return "'" + s + "'";
-    };
-
-    const QString authorName = !m_aurProfile.maintainerName.isEmpty()
-                                   ? m_aurProfile.maintainerName
-                                   : (!m_aurProfile.username.isEmpty() ? m_aurProfile.username : QStringLiteral("Parcel User"));
-    const QString authorEmail = !m_aurProfile.email.isEmpty() ? m_aurProfile.email : QStringLiteral("parcel@localhost");
-    const QString msg = !commitMessage.trimmed().isEmpty()
-                            ? commitMessage.trimmed()
-                            : QString("Publish %1 %2 via Parcel").arg(exp.aurPkgName, app.installedVersion);
-
-    const QString sshCmd = QString("ssh -i %1 -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o BatchMode=yes")
-                               .arg(shQ(m_aurProfile.sshKeyPath));
-    const QString repoUrl = QString("ssh://aur@aur.archlinux.org/%1.git").arg(exp.aurPkgName);
-
-    const QString script = QString(
-                               "set -e\n"
-                               "TMPDIR=$(mktemp -d)\n"
-                               "trap 'rm -rf \"$TMPDIR\"' EXIT\n"
-                               "export GIT_SSH_COMMAND=%1\n"
-                               "git clone %2 \"$TMPDIR/repo\"\n"
-                               "cd \"$TMPDIR/repo\"\n"
-                               "cp %3 PKGBUILD\n"
-                               "cp %4 .SRCINFO\n"
-                               "git config user.name %5\n"
-                               "git config user.email %6\n"
-                               "git add PKGBUILD .SRCINFO\n"
-                               "if git diff --cached --quiet; then\n"
-                               "  echo 'AUR repository is already up to date.'\n"
-                               "else\n"
-                               "  git commit -m %7\n"
-                               "  git push -u origin master\n"
-                               "fi\n")
-                               .arg(shQ(sshCmd),
-                                    shQ(repoUrl),
-                                    shQ(exp.pkgbuildPath),
-                                    shQ(exp.srcinfoPath),
-                                    shQ(authorName),
-                                    shQ(authorEmail),
-                                    shQ(msg));
-
-    setBusy(true, tr("Publishing %1 to the AUR…").arg(exp.aurPkgName), -1.0, repoUrl);
-    appendLog(QString("\n=== Publishing %1 to AUR (%2) ===\n").arg(exp.aurPkgName, repoUrl));
-
-    m_processLineBuffer.clear();
-    m_activeProcess = new QProcess(this);
-    m_activeProcess->setChildProcessModifier([]() { ::setpgid(0, 0); });
-    m_activeProcess->setStandardInputFile(QProcess::nullDevice());
-    m_activeProcess->setProcessChannelMode(QProcess::MergedChannels);
-
-    connect(m_activeProcess, &QProcess::readyReadStandardOutput, this, [this]() {
-        if (m_activeProcess)
-            consumeProcessOutput(QString::fromUtf8(m_activeProcess->readAllStandardOutput()), false);
-    });
-
-    const QString aurPkg = exp.aurPkgName;
-    const QString publishedAppId = app.id;
-    const QString publishedVer = app.installedVersion;
-    connect(m_activeProcess, &QProcess::finished, this, [this, aurPkg, publishedAppId, publishedVer](int code, QProcess::ExitStatus status) {
-        if (m_activeProcess) {
-            consumeProcessOutput(QString::fromUtf8(m_activeProcess->readAllStandardOutput()), false);
-            m_activeProcess->deleteLater();
-            m_activeProcess = nullptr;
-        }
-        setBusy(false);
-        if (status != QProcess::NormalExit || code != 0) {
-            setError(tr("Failed to publish %1 to the AUR (exit %2). Check Activity Log and verify your AUR SSH key in Options.")
-                         .arg(aurPkg)
-                         .arg(code));
-            emit operationFinished(false);
-            return;
-        }
-        if (auto tracked = m_manifest.find(publishedAppId); tracked.has_value()) {
-            ParcelApp updated = *tracked;
-            updated.aurPublishedPkg = aurPkg;
-            updated.aurPublishedVersion = publishedVer;
-            m_manifest.upsert(updated);
-            m_manifest.save();
-            notifyInstalledAppsChanged();
-        }
-        const QString pageUrl = "https://aur.archlinux.org/packages/" + aurPkg;
-        appendLog("Published to: " + pageUrl + "\n");
-        const QString doneMsg = tr("Published %1 to the AUR!").arg(aurPkg);
-        setStatus(doneMsg + " — " + pageUrl);
-        showToast(doneMsg, false, true, tr("Parcel: Published to AUR"));
-        emit operationFinished(true);
-    });
-
-    m_activeProcess->start("/bin/bash", {"-c", script});
-}
-
-void Backend::convertInstalledToPacman(const QString &id) {
-    clearError();
-    const auto found = m_manifest.find(id);
-    if (!found.has_value())
-        return;
-    const ParcelApp &app = *found;
-    const QString filePath = !app.localPath.isEmpty() && QFileInfo::exists(app.localPath) && QFileInfo(app.localPath).isFile()
-                                 ? app.localPath
-                                 : (!app.binaryPath.isEmpty() && QFileInfo::exists(app.binaryPath) && QFileInfo(app.binaryPath).isFile()
-                                        ? app.binaryPath
-                                        : QString());
-    if (filePath.isEmpty()) {
-        setError(tr("Original package file for %1 is no longer available on disk to convert.").arg(app.displayName));
-        return;
-    }
-
-    QString targetMode;
-    if (app.kind == "appimage") targetMode = QStringLiteral("appimage_pkg");
-    else if (app.kind == "deb") targetMode = QStringLiteral("deb_pkg");
-    else if (app.kind == "rpm") targetMode = QStringLiteral("rpm_pkg");
-    else if (app.kind == "archive") targetMode = QStringLiteral("archive_pkg");
-    else {
-        setError(tr("%1 is already a native or unsupported format for pacman conversion.").arg(app.displayName));
-        return;
-    }
-
-    QVariantMap item;
-    item["id"] = app.id;
-    item["name"] = app.name;
-    item["displayName"] = app.displayName;
-    item["source"] = app.source;
-    item["kind"] = app.kind;
-    item["packageId"] = app.packageId.isEmpty() ? app.name : app.packageId;
-    item["repository"] = app.repository;
-    item["description"] = app.description;
-    item["url"] = app.url;
-    item["downloadUrl"] = app.downloadUrl;
-    item["githubRepo"] = app.githubRepo;
-    item["aurPkgbase"] = app.aurPkgbase;
-    item["updateFeedUrl"] = app.updateFeedUrl;
-    item["updateSourceLabel"] = app.updateSourceLabel;
-    item["version"] = app.installedVersion;
-    item["filePath"] = filePath;
-    item["localPath"] = filePath;
-    installAppWithOptions(item, targetMode, true,
-                          app.menuCategory.isEmpty() ? QStringLiteral("Auto (Recommended)") : app.menuCategory);
-}
-
 void Backend::uninstallApp(const QString &id) {
     clearError();
     const auto found = m_manifest.find(id);
@@ -3612,10 +3719,11 @@ void Backend::uninstallApp(const QString &id) {
     op.repository = app.repository;
     op.localPath = app.binaryPath.isEmpty() ? app.localPath : app.binaryPath;
 
-    const bool isPacmanPkg = (app.source == "repo" || app.source == "aur" ||
-                              app.installMode == "archive_pkg" || app.installMode == "deb_pkg" ||
-                              app.installMode == "rpm_pkg" || app.installMode == "appimage_pkg");
-    op.needsSudo = isPacmanPkg || (app.installMode == "flatpak_system");
+    const bool isRpmPkg = (app.source == "repo" || app.source == "copr" ||
+                           app.installMode == "archive_pkg" || app.installMode == "deb_pkg" ||
+                           app.installMode == "rpm_pkg" || app.installMode == "appimage_pkg" ||
+                           app.installMode == "flatpak_pkg");
+    op.needsSudo = isRpmPkg || (app.installMode == "flatpak_system");
     enqueueOperation(op);
 }
 
@@ -3715,15 +3823,16 @@ void Backend::executeOperation(const PendingOp &op) {
     }
 
     if (op.type == PendingOp::Uninstall) {
-        if (op.source == "flatpak" || op.kind == "flatpak" || op.kind == "flatpakref") {
-            executeFlatpakOperation(op);
-        } else if (op.source == "repo" || op.source == "copr" || op.source == "aur" ||
-                   op.installMode == "archive_pkg" || op.installMode == "deb_pkg" ||
-                   op.installMode == "rpm_pkg" || op.installMode == "appimage_pkg") {
-            executePacmanOrYay(op);
+        if (op.source == "repo" || op.source == "copr" ||
+            op.installMode == "archive_pkg" || op.installMode == "deb_pkg" ||
+            op.installMode == "rpm_pkg" || op.installMode == "appimage_pkg" ||
+            op.installMode == "flatpak_pkg") {
+            executeDnfOperation(op);
         } else if (op.installMode == "archive_local" || op.installMode == "deb_local" || op.installMode == "rpm_local" ||
-                   op.localPath.contains("/.local/opt/")) {
+                   op.installMode == "flatpak_local" || op.localPath.contains("/.local/opt/")) {
             executeLocalOptUninstall(op);
+        } else if (op.source == "flatpak" || op.kind == "flatpak" || op.kind == "flatpakbundle" || op.kind == "flatpakref") {
+            executeFlatpakOperation(op);
         } else {
             executeAppImageUninstall(op);
         }
@@ -3732,8 +3841,13 @@ void Backend::executeOperation(const PendingOp &op) {
 
     // Install / Update dispatch
     if (op.source == "repo" || op.source == "copr" || op.source == "local-pkg") {
-        executePacmanOrYay(op);
-    } else if (op.source == "flatpak" || op.kind == "flatpak" || op.kind == "flatpakref") {
+        executeDnfOperation(op);
+    } else if ((op.kind == "flatpakbundle" || op.kind == "flatpakref") &&
+               (op.installMode == "flatpak_pkg" || op.installMode == "flatpak_local") &&
+               !op.localPath.isEmpty()) {
+        executeLocalFlatpakInstall(op);
+    } else if ((op.source == "flatpak" || op.kind == "flatpak" || op.kind == "flatpakbundle" || op.kind == "flatpakref") &&
+               op.installMode != "flatpak_pkg" && op.installMode != "flatpak_local") {
         executeFlatpakOperation(op);
     } else if (!op.downloadUrl.isEmpty() && op.localPath.isEmpty()) {
         const QString suggested = !op.name.isEmpty()
@@ -3749,7 +3863,7 @@ void Backend::executeOperation(const PendingOp &op) {
     }
 }
 
-void Backend::executePacmanOrYay(const PendingOp &op) {
+void Backend::executeDnfOperation(const PendingOp &op) {
     const QString dnf = FedoraTools::findDnfBinary();
     if (dnf.isEmpty()) {
         completeCurrentOperation(false, tr("dnf was not found on this system"));
@@ -3883,8 +3997,8 @@ void Backend::executePacmanOrYay(const PendingOp &op) {
             if (!op.downloadUrl.isEmpty()) app.downloadUrl = op.downloadUrl;
             if (!op.githubRepo.isEmpty()) app.githubRepo = op.githubRepo;
             if (!op.updateFeedUrl.isEmpty()) app.updateFeedUrl = op.updateFeedUrl;
-            if (!op.pkgbuildPath.isEmpty()) app.pkgbuildPath = op.pkgbuildPath;
             if (!op.specPath.isEmpty()) app.specPath = op.specPath;
+            if (!op.localPath.isEmpty()) app.localPath = op.localPath;
             if (!op.previousPkgPath.isEmpty()) app.previousPkgPath = op.previousPkgPath;
             if (!op.previousVersion.isEmpty()) app.previousVersion = op.previousVersion;
             app.installedVersion = installedVer;
@@ -3968,13 +4082,20 @@ void Backend::executeFlatpakOperation(const PendingOp &op) {
     } else {
         script = QStringLiteral("set -e\n");
         if (!flatpakAvailable()) {
-            script += QString("echo 'Installing flatpak via pacman...'\n%1 pacman -S --noconfirm --needed flatpak\n").arg(sudoCmd);
+            const QString dnf = FedoraTools::findDnfBinary();
+            script += QString("echo 'Installing flatpak via DNF...'\n%1 %2 install -y flatpak\n")
+                          .arg(sudoCmd, dnf.isEmpty() ? QStringLiteral("dnf") : dnf);
         }
         const QString prefix = systemScope ? (sudoCmd + " ") : QString();
-        if (op.kind == "flatpakref" && !op.localPath.isEmpty()) {
+        if ((op.kind == "flatpakref" || op.kind == "flatpakbundle") && !op.localPath.isEmpty()) {
             QString escaped = op.localPath;
             escaped.replace('\'', "'\\''");
-            script += QString("%1flatpak install -y %2 '%3'\n").arg(prefix, scopeFlag, escaped);
+            if (op.kind == "flatpakbundle") {
+                // Ensure Flathub is available as a fallback runtime source if the bundle needs a runtime (ignore offline errors).
+                script += QString("%1flatpak remote-add --if-not-exists %2 flathub https://dl.flathub.org/repo/flathub.flatpakrepo 2>/dev/null || true\n")
+                              .arg(prefix, scopeFlag);
+            }
+            script += QString("%1flatpak install -y --noninteractive %2 '%3'\n").arg(prefix, scopeFlag, escaped);
         } else {
             if (remote == "flathub") {
                 script += QString("%1flatpak remote-add --if-not-exists %2 flathub https://dl.flathub.org/repo/flathub.flatpakrepo\n")
@@ -4026,34 +4147,54 @@ void Backend::executeFlatpakOperation(const PendingOp &op) {
         }
 
         QString actualId = fpId;
-        if (op.kind == "flatpakref" && !op.localPath.isEmpty()) {
-            QFile f(op.localPath);
-            if (f.open(QIODevice::ReadOnly)) {
-                const QString parsed = Parsers::parseFlatpakRefAppId(QString::fromUtf8(f.readAll()));
-                if (!parsed.isEmpty())
-                    actualId = parsed;
+        QString actualDisplay = op.displayName;
+        if (op.kind == "flatpakbundle" && !op.localPath.isEmpty()) {
+            const auto meta = PackageInspector::inspectFlatpakBundle(op.localPath);
+            if (meta.valid) {
+                if (!meta.appId.isEmpty()) actualId = meta.appId;
+                if (!meta.appName.isEmpty()) actualDisplay = meta.appName;
+            }
+        } else if (op.kind == "flatpakref" && !op.localPath.isEmpty()) {
+            const auto meta = PackageInspector::inspectFlatpakRef(op.localPath);
+            if (meta.valid && !meta.appId.isEmpty()) {
+                actualId = meta.appId;
+                if (!meta.appName.isEmpty()) actualDisplay = meta.appName;
+            } else {
+                QFile f(op.localPath);
+                if (f.open(QIODevice::ReadOnly)) {
+                    const QString parsed = Parsers::parseFlatpakRefAppId(QString::fromUtf8(f.readAll()));
+                    if (!parsed.isEmpty())
+                        actualId = parsed;
+                }
             }
         }
         const QString appId = "flatpak:" + actualId;
         ParcelApp app = m_manifest.find(appId).value_or(ParcelApp{});
         app.id = appId;
         app.name = actualId;
-        app.displayName = op.displayName;
+        app.displayName = actualDisplay.isEmpty() ? actualId : actualDisplay;
         app.source = "flatpak";
         app.kind = "flatpak";
         app.installMode = op.installMode;
         app.packageId = actualId;
         app.repository = remote;
         app.description = op.description;
+        if (!op.localPath.isEmpty())
+            app.localPath = op.localPath;
         app.url = op.url.isEmpty() ? ("https://flathub.org/apps/" + actualId) : op.url;
-        if (m_systemFlatpaks.contains(actualId))
-            app.installedVersion = m_systemFlatpaks.value(actualId).version;
-        else if (!op.version.isEmpty())
+        if (m_systemFlatpaks.contains(actualId)) {
+            const auto &fpEntry = m_systemFlatpaks.value(actualId);
+            if (!fpEntry.version.isEmpty())
+                app.installedVersion = fpEntry.version;
+            if (!fpEntry.name.isEmpty())
+                app.displayName = fpEntry.name;
+        }
+        if (app.installedVersion.isEmpty() && !op.version.isEmpty())
             app.installedVersion = op.version;
         app.latestVersion = app.installedVersion;
         app.updateAvailable = false;
-        app.updateSourceLabel = QStringLiteral("Flathub");
-        app.updateNote = tr("Up to date (Flathub)");
+        app.updateSourceLabel = (op.kind == "flatpakbundle") ? QStringLiteral("Flatpak Bundle") : QStringLiteral("Flathub");
+        app.updateNote = (op.kind == "flatpakbundle") ? tr("Installed from Flatpak bundle") : tr("Up to date (Flathub)");
         app.missingFromSystem = false;
         if (app.installedAt.isEmpty())
             app.installedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
@@ -4259,16 +4400,20 @@ void Backend::dispatchDownloadedOrLocalFile(const PendingOp &op, const QString &
             startNextOperation();
             return;
         }
-        executePacmanOrYay(nextOp);
+        executeDnfOperation(nextOp);
     } else if (nextOp.kind == "archive") {
         executeLocalArchiveInstall(nextOp);
     } else if (nextOp.kind == "deb") {
         executeLocalDebInstall(nextOp);
     } else if (nextOp.kind == "rpm") {
         executeLocalRpmInstall(nextOp);
-    } else if (nextOp.kind == "flatpakref") {
-        nextOp.source = "flatpak";
-        executeFlatpakOperation(nextOp);
+    } else if (nextOp.kind == "flatpakbundle" || nextOp.kind == "flatpakref") {
+        if (nextOp.installMode == "flatpak_pkg" || nextOp.installMode == "flatpak_local") {
+            executeLocalFlatpakInstall(nextOp);
+        } else {
+            nextOp.source = "flatpak";
+            executeFlatpakOperation(nextOp);
+        }
     } else if (nextOp.kind == "script") {
         executeShellScriptInstall(nextOp);
     } else {
@@ -4317,7 +4462,6 @@ void Backend::executeLocalArchiveInstall(const PendingOp &op) {
     app.url = !meta.homepageUrl.isEmpty() ? meta.homepageUrl : op.url;
     app.downloadUrl = op.downloadUrl;
     app.githubRepo = !meta.githubRepo.isEmpty() ? meta.githubRepo : op.githubRepo;
-    app.aurPkgbase = op.aurPkgbase;
     app.updateFeedUrl = !meta.updateFeedUrl.isEmpty() ? meta.updateFeedUrl : op.updateFeedUrl;
     app.updateSourceLabel = op.updateSourceLabel;
     app.installedVersion = !meta.version.isEmpty() ? meta.version : op.version;
@@ -4390,7 +4534,6 @@ void Backend::executeLocalDebInstall(const PendingOp &op) {
     app.url = !meta.homepage.isEmpty() ? meta.homepage : op.url;
     app.downloadUrl = op.downloadUrl;
     app.githubRepo = !gh.isEmpty() ? gh : op.githubRepo;
-    app.aurPkgbase = op.aurPkgbase;
     app.updateFeedUrl = op.updateFeedUrl;
     app.updateSourceLabel = op.updateSourceLabel;
     app.installedVersion = !meta.version.isEmpty() ? meta.version : op.version;
@@ -4434,10 +4577,27 @@ void Backend::executeLocalRpmInstall(const PendingOp &op) {
 
     const QString gh = Parsers::parseGithubRepoReference(meta.homepage);
 
-    if (op.installMode == "rpm_pkg") {
-        const QString pkgbuild = PackageInspector::generatePkgbuildFromRpm(QFileInfo(op.localPath).fileName(), meta);
-        executeBuildArchPkgAndInstall(op, op.localPath, pkgbuild, meta.slug, meta.packageName, meta.version,
-                                      meta.summary, meta.homepage, gh, {});
+    if (op.installMode == "rpm_pkg" || op.installMode == "default") {
+        PendingOp installPkgOp = op;
+        installPkgOp.id = "repo:" + meta.slug;
+        installPkgOp.name = meta.packageName.isEmpty() ? meta.slug : meta.packageName;
+        installPkgOp.displayName = meta.packageName.isEmpty() ? op.displayName : meta.packageName;
+        installPkgOp.packageId = installPkgOp.name;
+        installPkgOp.source = QStringLiteral("local-pkg");
+        installPkgOp.installMode = QStringLiteral("rpm_pkg");
+        installPkgOp.repository = QStringLiteral("rpm");
+        installPkgOp.version = meta.version;
+        installPkgOp.description = meta.summary;
+        installPkgOp.url = meta.homepage;
+        installPkgOp.githubRepo = !gh.isEmpty() ? gh : op.githubRepo;
+        installPkgOp.needsSudo = true;
+        if (!m_askpass.isActive() && !hasPasswordlessSudo()) {
+            m_opQueue.prepend(installPkgOp);
+            m_hasCurrentOp = false;
+            startNextOperation();
+            return;
+        }
+        executeDnfOperation(installPkgOp);
         return;
     }
 
@@ -4463,7 +4623,6 @@ void Backend::executeLocalRpmInstall(const PendingOp &op) {
     app.url = !meta.homepage.isEmpty() ? meta.homepage : op.url;
     app.downloadUrl = op.downloadUrl;
     app.githubRepo = !gh.isEmpty() ? gh : op.githubRepo;
-    app.aurPkgbase = op.aurPkgbase;
     app.updateFeedUrl = op.updateFeedUrl;
     app.updateSourceLabel = op.updateSourceLabel;
     app.installedVersion = !meta.version.isEmpty() ? meta.version : op.version;
@@ -4494,153 +4653,89 @@ void Backend::executeLocalRpmInstall(const PendingOp &op) {
     checkForPreviousVersionsAfterInstall(app, op.origLocalPath.isEmpty() ? op.localPath : op.origLocalPath);
 }
 
-void Backend::executeBuildArchPkgAndInstall(const PendingOp &op, const QString &sourcePath,
-                                            const QString &pkgbuildText, const QString &pkgName,
-                                            const QString &displayName, const QString &version,
-                                            const QString &summary, const QString &homepage,
-                                            const QString &githubRepo, const QString &updateFeedUrl) {
-    const QString makepkg = QStandardPaths::findExecutable("makepkg");
-    if (makepkg.isEmpty()) {
-        completeCurrentOperation(false, tr("makepkg is not installed; use Local (~/.local/opt) install mode instead."));
+void Backend::executeLocalFlatpakInstall(const PendingOp &op) {
+    setBusy(true, tr("Inspecting Flatpak %1…").arg(QFileInfo(op.localPath).fileName()), 0.15);
+    const auto meta = (op.kind == "flatpakref")
+                          ? PackageInspector::inspectFlatpakRef(op.localPath)
+                          : PackageInspector::inspectFlatpakBundle(op.localPath);
+    if (!meta.valid) {
+        completeCurrentOperation(false, tr("Could not inspect Flatpak file: %1").arg(meta.error));
         return;
     }
 
-    const QString buildRoot = m_manifest.dataDir() + "/pkgbuild/" + pkgName;
-
-    // Preserve previous built .pkg.tar.* for 1-click rollback before wiping buildRoot.
-    QString rollbackPkgPath;
-    QString rollbackVer;
-    if (QDir(buildRoot).exists()) {
-        const QFileInfoList prevBuilt = QDir(buildRoot).entryInfoList({"*.pkg.tar.*"}, QDir::Files, QDir::Time);
-        if (!prevBuilt.isEmpty()) {
-            const QString rbDir = m_manifest.dataDir() + "/rollback/" + pkgName;
-            QDir(rbDir).removeRecursively();
-            if (QDir().mkpath(rbDir)) {
-                const QString dst = rbDir + "/" + prevBuilt.first().fileName();
-                if (QFile::copy(prevBuilt.first().absoluteFilePath(), dst)) {
-                    rollbackPkgPath = dst;
-                    rollbackVer = m_systemPackages.value(pkgName);
-                    if (rollbackVer.isEmpty()) {
-                        const auto parsedPrev = Parsers::parseLocalPackageFile(dst);
-                        rollbackVer = parsedPrev.version;
-                    }
-                    appendLog("Saved rollback package: " + dst + "\n");
-                }
-            }
-        }
-    }
-
-    QDir(buildRoot).removeRecursively();
-    if (!QDir().mkpath(buildRoot)) {
-        completeCurrentOperation(false, tr("Could not create build directory %1").arg(buildRoot));
+    if (QStandardPaths::findExecutable("flatpak").isEmpty()) {
+        completeCurrentOperation(false, tr("flatpak is required to extract or convert .flatpak files. Install 'flatpak' via DNF or use Install Flatpak mode."));
         return;
     }
 
-    const QString stagedSrc = buildRoot + "/" + QFileInfo(sourcePath).fileName();
-    QFile::remove(stagedSrc);
-    if (!QFile::link(sourcePath, stagedSrc) && !QFile::copy(sourcePath, stagedSrc)) {
-        completeCurrentOperation(false, tr("Could not stage %1 for makepkg").arg(sourcePath));
+    appendLog(QString("Detected Flatpak %1: %2 (slug=%3, arch=%4, branch=%5, cmd=%6)\n")
+                  .arg(meta.isRef ? QStringLiteral("ref") : QStringLiteral("bundle"),
+                       meta.appId, meta.slug, meta.architecture, meta.branch,
+                       meta.command.isEmpty() ? QStringLiteral("(auto)") : meta.command));
+
+    const QString gh = Parsers::parseGithubRepoReference(meta.homepage);
+    const QString ver = !meta.version.isEmpty() ? meta.version
+                                                : (!op.version.isEmpty() ? op.version : QStringLiteral("1.0.0"));
+
+    if (op.installMode == "flatpak_pkg") {
+        const QString spec = PackageInspector::generateRpmSpecFromFlatpak(
+            QFileInfo(op.localPath).fileName(), meta, op.menuCategory);
+        executeBuildRpmAndInstall(op, op.localPath, spec, meta.slug, meta.appName, ver,
+                                  meta.summary, meta.homepage, gh, {});
         return;
     }
 
-    QSaveFile pbFile(buildRoot + "/PKGBUILD");
-    if (!pbFile.open(QIODevice::WriteOnly | QIODevice::Truncate) ||
-        pbFile.write(pkgbuildText.toUtf8()) < 0 || !pbFile.commit()) {
-        completeCurrentOperation(false, tr("Could not write PKGBUILD in %1").arg(buildRoot));
+    setBusy(true, tr("Extracting %1 to ~/.local/opt…").arg(meta.appName), 0.50);
+    const auto out = PackageInspector::installFlatpakLocal(
+        op.localPath, meta, op.addToMenu, op.menuCategory,
+        [this](const QString &line) { appendLog(line); });
+    if (!out.ok) {
+        completeCurrentOperation(false, out.error);
         return;
     }
 
-    setBusy(true, tr("Building native Arch package for %1…").arg(displayName), 0.35, tr("Running makepkg…"));
-    appendLog("Generated PKGBUILD in " + buildRoot + "\n");
+    const QString appId = op.type == PendingOp::Update && !op.id.isEmpty() ? op.id : ("flatpaklocal:" + meta.slug);
+    ParcelApp app = m_manifest.find(appId).value_or(ParcelApp{});
+    app.id = appId;
+    app.name = meta.slug;
+    app.displayName = meta.appName;
+    app.source = QStringLiteral("local");
+    app.kind = op.kind.isEmpty() ? QStringLiteral("flatpakbundle") : op.kind;
+    app.installMode = QStringLiteral("flatpak_local");
+    app.packageId = meta.slug;
+    app.repository = QStringLiteral("flatpak-bundle");
+    app.description = meta.summary;
+    app.url = !meta.homepage.isEmpty() ? meta.homepage : op.url;
+    app.downloadUrl = op.downloadUrl;
+    app.githubRepo = !gh.isEmpty() ? gh : op.githubRepo;
+    app.updateFeedUrl = op.updateFeedUrl;
+    app.updateSourceLabel = op.updateSourceLabel;
+    app.installedVersion = ver;
+    app.latestVersion = ver;
+    app.binaryPath = out.installPath;
+    app.localPath = op.localPath;
+    app.symlinkPath = out.symlinkPath;
+    app.desktopPath = out.desktopPath;
+    app.inMenu = !out.desktopPath.isEmpty();
+    app.menuCategory = out.menuCategory;
+    app.assetName = QFileInfo(op.localPath).fileName();
+    app.updateAvailable = false;
+    app.updateNote = tr("Up to date");
+    app.missingFromSystem = false;
+    if (app.installedAt.isEmpty())
+        app.installedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
 
-    m_processLineBuffer.clear();
-    m_activeProcess = new QProcess(this);
-    m_activeProcess->setWorkingDirectory(buildRoot);
-    m_activeProcess->setChildProcessModifier([]() { ::setpgid(0, 0); });
-    m_activeProcess->setStandardInputFile(QProcess::nullDevice());
-    m_activeProcess->setProcessChannelMode(QProcess::MergedChannels);
-
-    connect(m_activeProcess, &QProcess::readyReadStandardOutput, this, [this]() {
-        if (m_activeProcess)
-            consumeProcessOutput(QString::fromUtf8(m_activeProcess->readAllStandardOutput()), true);
-    });
-
-    connect(m_activeProcess, &QProcess::finished, this, [=](int code, QProcess::ExitStatus status) {
-        if (m_activeProcess) {
-            consumeProcessOutput(QString::fromUtf8(m_activeProcess->readAllStandardOutput()), true);
-            m_activeProcess->deleteLater();
-            m_activeProcess = nullptr;
-        }
-        if (status != QProcess::NormalExit || code != 0) {
-            completeCurrentOperation(false, tr("makepkg failed for %1 (exit %2). Check Activity Log.").arg(displayName).arg(code));
-            return;
-        }
-
-        // Automatically scan extracted ELF binaries to populate real Arch depends=() in PKGBUILD & .PKGINFO!
-        const QString pkgStageDir = buildRoot + "/pkg/" + pkgName;
-        if (QDir(pkgStageDir).exists()) {
-            const auto elfRep = PackageInspector::detectElfDependencies(pkgStageDir);
-            if (elfRep.scanned && elfRep.elfFileCount > 0) {
-                if (!elfRep.archDepends.isEmpty()) {
-                    appendLog(QString("Detected %1 Arch runtime dependencies from %2 ELF binaries: %3\n")
-                                  .arg(elfRep.archDepends.size())
-                                  .arg(elfRep.elfFileCount)
-                                  .arg(elfRep.archDepends.join(", ")));
-                    QFile pbIn(buildRoot + "/PKGBUILD");
-                    if (pbIn.open(QIODevice::ReadOnly | QIODevice::Text)) {
-                        const QString updatedPb = PackageInspector::injectDependsIntoPkgbuild(
-                            QString::fromUtf8(pbIn.readAll()), elfRep.archDepends);
-                        pbIn.close();
-                        QSaveFile pbOut(buildRoot + "/PKGBUILD");
-                        if (pbOut.open(QIODevice::WriteOnly | QIODevice::Truncate) &&
-                            pbOut.write(updatedPb.toUtf8()) >= 0 && pbOut.commit()) {
-                            QProcess repkg;
-                            repkg.setWorkingDirectory(buildRoot);
-                            repkg.start(makepkg, {"-fdR", "--noconfirm"});
-                            if (repkg.waitForFinished(30000) && repkg.exitCode() == 0)
-                                appendLog("Repackaged with detected Arch depends=() in .PKGINFO\n");
-                        }
-                    }
-                }
-                if (!elfRep.missingLibraries.isEmpty()) {
-                    appendLog("WARNING: Unresolved shared libraries detected: " + elfRep.missingLibraries.join(", ") + "\n");
-                }
-            }
-        }
-
-        const QFileInfoList built = QDir(buildRoot).entryInfoList({"*.pkg.tar.*"}, QDir::Files, QDir::Time);
-        if (built.isEmpty()) {
-            completeCurrentOperation(false, tr("makepkg finished, but no .pkg.tar.* package was produced."));
-            return;
-        }
-
-        PendingOp installPkgOp = op;
-        const QString idPrefix = (op.kind == "deb" || op.kind == "rpm" || op.kind == "appimage")
-                                     ? (op.kind + ":")
-                                     : QStringLiteral("archive:");
-        installPkgOp.id = idPrefix + pkgName;
-        installPkgOp.name = pkgName;
-        installPkgOp.displayName = displayName;
-        installPkgOp.packageId = pkgName;
-        installPkgOp.source = "local-pkg";
-        installPkgOp.repository = op.kind;
-        installPkgOp.version = version;
-        installPkgOp.description = summary;
-        installPkgOp.url = homepage;
-        installPkgOp.githubRepo = githubRepo;
-        installPkgOp.updateFeedUrl = updateFeedUrl;
-        installPkgOp.localPath = built.first().absoluteFilePath();
-        installPkgOp.origLocalPath = op.origLocalPath.isEmpty() ? sourcePath : op.origLocalPath;
-        installPkgOp.pkgbuildPath = buildRoot;
-        installPkgOp.previousPkgPath = rollbackPkgPath;
-        installPkgOp.previousVersion = rollbackVer;
-        installPkgOp.needsSudo = true;
-        appendLog("Built native Arch package: " + installPkgOp.localPath + "\n");
-        executePacmanOrYay(installPkgOp);
-    });
-
-    appendLog("$ makepkg -fd --noconfirm\n");
-    m_activeProcess->start(makepkg, {"-fd", "--noconfirm"});
+    m_manifest.upsert(app);
+    m_manifest.save();
+    notifyInstalledAppsChanged();
+    rebuildSearchResults();
+    refreshDownloads();
+    const QString msg = op.type == PendingOp::Update
+                            ? tr("Updated %1 to %2").arg(app.displayName, app.installedVersion)
+                            : tr("Extracted %1 %2 locally").arg(app.displayName, app.installedVersion);
+    showToast(msg, false, true, tr("Parcel: Installed"));
+    completeCurrentOperation(true, msg);
+    checkForPreviousVersionsAfterInstall(app, op.origLocalPath.isEmpty() ? op.localPath : op.origLocalPath);
 }
 
 void Backend::executeShellScriptInstall(const PendingOp &op) {
@@ -4908,7 +5003,6 @@ void Backend::finalizeAppImageInstall(const PendingOp &op, const QString &target
     app.url = htmlUrl.isEmpty() ? op.url : htmlUrl;
     if (!op.downloadUrl.isEmpty()) app.downloadUrl = op.downloadUrl;
     if (!op.githubRepo.isEmpty()) app.githubRepo = op.githubRepo;
-    if (!op.aurPkgbase.isEmpty()) app.aurPkgbase = op.aurPkgbase;
     if (!op.updateFeedUrl.isEmpty()) app.updateFeedUrl = op.updateFeedUrl;
     if (!op.updateSourceLabel.isEmpty()) app.updateSourceLabel = op.updateSourceLabel;
     app.installedVersion = version;
@@ -4977,7 +5071,7 @@ void Backend::checkForPreviousVersionsAfterInstall(const ParcelApp &newApp, cons
         return s;
     };
     auto stripPkgrel = [](const QString &ver) {
-        static const QRegularExpression relRe(R"(-\d+$)");
+        static const QRegularExpression relRe(R"(-\d+(?:\.[A-Za-z0-9_]+)?$)");
         QString out = ver.trimmed();
         out.remove(relRe);
         return out;
@@ -5031,12 +5125,12 @@ void Backend::checkForPreviousVersionsAfterInstall(const ParcelApp &newApp, cons
     plan.newDesktopPath = newApp.desktopPath;
 
     QStringList bulletLines;
-    QSet<QString> coveredPacmanPkgs;
+    QSet<QString> coveredRpmPkgs;
     QSet<QString> coveredDownloads;
     QSet<QString> coveredDesktops;
     if (!newApp.packageId.isEmpty())
-        coveredPacmanPkgs.insert(newApp.packageId);
-    coveredPacmanPkgs.insert(newApp.name);
+        coveredRpmPkgs.insert(newApp.packageId);
+    coveredRpmPkgs.insert(newApp.name);
 
     // 1. Check other tracked apps in Parcel's manifest with the same normalized base app name.
     for (const auto &other : m_manifest.apps()) {
@@ -5055,8 +5149,8 @@ void Backend::checkForPreviousVersionsAfterInstall(const ParcelApp &newApp, cons
 
         plan.manifestAppIds.append(other.id);
         if (!other.packageId.isEmpty())
-            coveredPacmanPkgs.insert(other.packageId);
-        coveredPacmanPkgs.insert(other.name);
+            coveredRpmPkgs.insert(other.packageId);
+        coveredRpmPkgs.insert(other.name);
 
         const QString verTag = other.installedVersion.isEmpty() ? QString() : (" " + other.installedVersion);
         const QString modeTag = other.installMode.isEmpty() || other.installMode == "default"
@@ -5088,15 +5182,15 @@ void Backend::checkForPreviousVersionsAfterInstall(const ParcelApp &newApp, cons
         }
     }
 
-    // 2. Check untracked installed pacman package variants still present on the system (e.g. foo-bin when local AppImage was installed).
+    // 2. Check untracked installed RPM package variants still present on the system (e.g. foo when local AppImage was installed).
     for (auto it = m_systemPackages.cbegin(); it != m_systemPackages.cend(); ++it) {
         const QString pkg = it.key();
-        if (coveredPacmanPkgs.contains(pkg))
+        if (coveredRpmPkgs.contains(pkg))
             continue;
         if (!newBase.isEmpty() && normalizeBaseSlug(pkg) == newBase) {
-            plan.untrackedPacmanPkgs.append(pkg);
-            coveredPacmanPkgs.insert(pkg);
-            bulletLines.append(tr("• Uninstall system package %1 (%2) via pacman").arg(pkg, it.value()));
+            plan.untrackedRpmPkgs.append(pkg);
+            coveredRpmPkgs.insert(pkg);
+            bulletLines.append(tr("• Uninstall system package %1 (%2) via DNF").arg(pkg, it.value()));
         }
     }
 
@@ -5147,7 +5241,7 @@ void Backend::checkForPreviousVersionsAfterInstall(const ParcelApp &newApp, cons
 
     plan.title = tr("Remove previous version of %1?").arg(plan.newAppName);
     const QString verSuffix = newApp.installedVersion.isEmpty() ? QString() : (" " + newApp.installedVersion);
-    const bool hasInstalledPrev = !plan.manifestAppIds.isEmpty() || !plan.untrackedPacmanPkgs.isEmpty();
+    const bool hasInstalledPrev = !plan.manifestAppIds.isEmpty() || !plan.untrackedRpmPkgs.isEmpty();
     const QString intro = hasInstalledPrev
                               ? tr("%1%2 was installed, and a previous version was not automatically overwritten. Remove the older version, menu entry, and downloads below?")
                                     .arg(plan.newAppName, verSuffix)
@@ -5232,8 +5326,8 @@ void Backend::confirmRemovePreviousVersion() {
         }
     }
 
-    // 4. Uninstall older untracked system pacman package variants.
-    for (const QString &pkg : plan.untrackedPacmanPkgs) {
+    // 4. Uninstall older untracked system RPM package variants.
+    for (const QString &pkg : plan.untrackedRpmPkgs) {
         PendingOp op;
         op.type = PendingOp::Uninstall;
         op.id = "repo:" + pkg;
@@ -5936,16 +6030,14 @@ QString Backend::readAppSpec(const QString &id) const {
                 return QString::fromUtf8(f.readAll());
         }
     }
-    return readAppPkgbuild(id);
+    return {};
 }
 
 bool Backend::saveAppSpec(const QString &id, const QString &contents) {
     clearError();
     const auto found = m_manifest.find(id);
-    if (!found.has_value())
+    if (!found.has_value() || found->specPath.isEmpty())
         return false;
-    if (found->specPath.isEmpty())
-        return saveAppPkgbuild(id, contents);
     const QFileInfoList specs = QDir(found->specPath).entryInfoList({"*.spec"}, QDir::Files);
     const QString spPath = specs.isEmpty()
                                ? QDir(found->specPath).filePath(Parsers::sanitizeSlug(found->name) + ".spec")
@@ -5993,6 +6085,14 @@ QString Backend::previewSpecForItem(const QVariantMap &item,
             ver.isEmpty() ? QStringLiteral("1.0.0") : ver,
             display + QStringLiteral(" (converted from AppImage)"),
             item.value("url").toString(), cat);
+    }
+    if (kind == "flatpakbundle" || kind == "flatpakref" || installMode == "flatpak_pkg") {
+        const auto meta = (kind == "flatpakref" || filePath.endsWith(".flatpakref", Qt::CaseInsensitive))
+                              ? PackageInspector::inspectFlatpakRef(filePath)
+                              : PackageInspector::inspectFlatpakBundle(filePath);
+        if (!meta.valid)
+            return "# Could not inspect Flatpak file: " + meta.error + "\n";
+        return PackageInspector::generateRpmSpecFromFlatpak(fileName, meta, cat);
     }
     return tr("# This format installs directly via DNF without generating a custom RPM .spec.\n");
 }
@@ -6089,10 +6189,39 @@ void Backend::executeBuildRpmAndInstall(const PendingOp &op, const QString &sour
             return;
         }
 
+        // Also save the completed .rpm into the user's Downloads folder (atomic copy via .part).
+        QString savedRpmPath;
+        if (!m_downloadsDir.isEmpty() && QDir().mkpath(m_downloadsDir)) {
+            const QString targetRpm = QDir(m_downloadsDir).filePath(QFileInfo(builtRpm).fileName());
+            const QString builtCanon = QFileInfo(builtRpm).canonicalFilePath();
+            const QString targetCanon = QFileInfo(targetRpm).canonicalFilePath();
+            if (!builtCanon.isEmpty() && builtCanon == targetCanon) {
+                savedRpmPath = targetRpm;
+            } else {
+                const QString partPath = targetRpm + QStringLiteral(".part");
+                QFile::remove(partPath);
+                if (QFile::copy(builtRpm, partPath)) {
+                    QFile::remove(targetRpm);
+                    if (QFile::rename(partPath, targetRpm)) {
+                        savedRpmPath = targetRpm;
+                        appendLog("Saved converted RPM to Downloads: " + savedRpmPath + "\n");
+                        refreshDownloads();
+                    } else {
+                        QFile::remove(partPath);
+                        appendLog("Warning: could not finalize RPM copy in Downloads: " + targetRpm + "\n");
+                    }
+                } else {
+                    appendLog("Warning: could not copy built RPM to Downloads: " + targetRpm + "\n");
+                }
+            }
+        }
+
         PendingOp installPkgOp = op;
         const QString idPrefix = (op.kind == "deb" || op.kind == "rpm" || op.kind == "appimage")
                                      ? (op.kind + ":")
-                                     : QStringLiteral("archive:");
+                                     : (op.kind == "flatpakbundle" || op.kind == "flatpakref")
+                                           ? QStringLiteral("flatpakpkg:")
+                                           : QStringLiteral("archive:");
         installPkgOp.id = idPrefix + pkgName;
         installPkgOp.name = pkgName;
         installPkgOp.displayName = displayName;
@@ -6104,16 +6233,816 @@ void Backend::executeBuildRpmAndInstall(const PendingOp &op, const QString &sour
         installPkgOp.url = homepage;
         installPkgOp.githubRepo = githubRepo;
         installPkgOp.updateFeedUrl = updateFeedUrl;
-        installPkgOp.localPath = builtRpm;
+        installPkgOp.localPath = savedRpmPath.isEmpty() ? builtRpm : savedRpmPath;
         installPkgOp.origLocalPath = op.origLocalPath.isEmpty() ? sourcePath : op.origLocalPath;
         installPkgOp.specPath = topDir + "/SPECS";
         installPkgOp.previousPkgPath = rollbackPkgPath;
         installPkgOp.previousVersion = rollbackVer;
         installPkgOp.needsSudo = true;
         appendLog("Built native Fedora RPM: " + builtRpm + "\n");
-        executePacmanOrYay(installPkgOp);
+        executeDnfOperation(installPkgOp);
     });
 
     appendLog(QString("$ rpmbuild -bb --define \"_topdir %1\" %2\n").arg(topDir, specFile));
     m_activeProcess->start(rpmbuild, {"-bb", "--define", "_topdir " + topDir, specFile});
+}
+
+// ============================================================================
+// Developer Mode: Fedora COPR RPM Repository Registration & Publishing
+// ============================================================================
+
+QStringList Backend::availableCoprChroots() const {
+    QStringList out;
+    bool ok = false;
+    const int ver = m_cachedFedoraVersion.trimmed().toInt(&ok);
+    const int cur = (ok && ver >= 40 && ver <= 60) ? ver : 43;
+    for (int v = cur; v >= std::max(41, cur - 2); --v) {
+        out.append(QString("fedora-%1-x86_64").arg(v));
+    }
+    out.append(QStringLiteral("fedora-rawhide-x86_64"));
+    out.append(QString("fedora-%1-aarch64").arg(cur));
+    out.append(QStringLiteral("fedora-rawhide-aarch64"));
+    return out;
+}
+
+QVariantMap Backend::parseCoprConfigBlock(const QString &rawIni) const {
+    return CoprPublisher::parseCoprConfigText(rawIni, m_coprProfile).toVariantMap();
+}
+
+void Backend::saveCoprAccount(const QString &username,
+                              const QString &login,
+                              const QString &token,
+                              const QString &coprUrl,
+                              const QString &defaultProject,
+                              const QStringList &chroots,
+                              const QString &maintainerName,
+                              const QString &maintainerEmail) {
+    clearError();
+    CoprProfile next = m_coprProfile;
+    next.username = username.trimmed();
+    next.login = login.trimmed();
+    next.token = token.trimmed();
+    next.coprUrl = coprUrl.trimmed().isEmpty()
+                       ? QStringLiteral("https://copr.fedorainfracloud.org")
+                       : coprUrl.trimmed();
+    const QString cleanProj = CoprPublisher::sanitizeProjectName(defaultProject);
+    next.defaultProject = cleanProj.isEmpty() ? QStringLiteral("parcel-apps") : cleanProj;
+    next.chroots = chroots.isEmpty()
+                       ? CoprPublisher::defaultChrootsForFedora(m_cachedFedoraVersion)
+                       : chroots;
+    next.maintainerName = maintainerName.trimmed();
+    next.maintainerEmail = maintainerEmail.trimmed();
+    if (next.username != m_coprProfile.username ||
+        next.login != m_coprProfile.login ||
+        next.token != m_coprProfile.token ||
+        next.normalizedCoprUrl() != m_coprProfile.normalizedCoprUrl()) {
+        next.verified = false;
+    }
+
+    QString err;
+    if (!CoprPublisher::saveProfile(m_manifest.dataDir(), next, &err)) {
+        setError(err);
+        return;
+    }
+    m_coprProfile = next;
+    m_coprTestStatus = m_coprProfile.hasCredentials()
+                           ? tr("Credentials saved to ~/.config/copr (0600). Click Test Connection to verify.")
+                           : tr("Saved COPR settings.");
+    emit coprAccountChanged();
+    const QString msg = tr("Saved Fedora COPR credentials for %1").arg(
+        m_coprProfile.username.isEmpty() ? tr("profile") : m_coprProfile.username);
+    appendLog(msg + " (~/.config/copr, mode 0600)\n");
+    showToast(msg, false, false);
+}
+
+void Backend::clearCoprAccount(bool alsoRemoveCoprConfig) {
+    clearError();
+    CoprPublisher::clearProfile(m_manifest.dataDir(), alsoRemoveCoprConfig);
+    m_coprProfile = CoprProfile{};
+    m_coprProfile.chroots = CoprPublisher::defaultChrootsForFedora(m_cachedFedoraVersion);
+    m_coprTestStatus.clear();
+    emit coprAccountChanged();
+    showToast(tr("Cleared saved Fedora COPR credentials"), false, false);
+}
+
+void Backend::openFedoraAccountRegistration() {
+    openExternalUrl(QStringLiteral("https://accounts.fedoraproject.org/"));
+}
+
+void Backend::openCoprApiTokenPage() {
+    const QString base = m_coprProfile.normalizedCoprUrl();
+    openExternalUrl(base + QStringLiteral("/api/"));
+}
+
+void Backend::testCoprConnection() {
+    clearError();
+    if (m_coprTestingConnection)
+        return;
+    if (!m_coprProfile.hasCredentials()) {
+        setError(tr("Enter your Fedora COPR username, API login, and API token first (or register on Fedora Accounts)."));
+        return;
+    }
+
+    m_coprTestingConnection = true;
+    m_coprTestStatus = tr("Verifying credentials against %1…").arg(m_coprProfile.normalizedCoprUrl());
+    emit coprAccountChanged();
+
+    const QUrl url(m_coprProfile.normalizedCoprUrl() + QStringLiteral("/api_3/auth-check"));
+    QNetworkRequest req = makeRequest(url);
+    req.setRawHeader("Authorization", CoprPublisher::basicAuthHeader(m_coprProfile));
+    req.setRawHeader("Accept", "application/json");
+
+    QNetworkReply *reply = m_network.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        const int httpCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray body = reply->readAll();
+        const QNetworkReply::NetworkError netErr = reply->error();
+        const QString errStr = reply->errorString();
+        reply->deleteLater();
+        m_coprTestingConnection = false;
+
+        const QJsonObject obj = QJsonDocument::fromJson(body).object();
+        const bool ok = (netErr == QNetworkReply::NoError && httpCode >= 200 && httpCode < 300);
+        if (ok) {
+            const QString who = obj.value("username").toString(m_coprProfile.username);
+            if (!who.isEmpty())
+                m_coprProfile.username = who;
+            m_coprProfile.verified = true;
+            m_coprProfile.lastVerifiedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+            CoprPublisher::saveProfile(m_manifest.dataDir(), m_coprProfile);
+            m_coprTestStatus = tr("Connected to Fedora COPR as %1 — ready to register & publish RPMs!").arg(m_coprProfile.username);
+            appendLog("COPR auth-check succeeded as " + m_coprProfile.username + "\n");
+            showToast(tr("Fedora COPR credentials verified (%1)").arg(m_coprProfile.username), false, false);
+        } else {
+            m_coprProfile.verified = false;
+            CoprPublisher::saveProfile(m_manifest.dataDir(), m_coprProfile);
+            const QString apiErr = obj.value("error").toString();
+            if (httpCode == 401 || httpCode == 403) {
+                m_coprTestStatus = tr("Authentication failed (HTTP %1) — check your COPR API login & token at %2/api/.")
+                                       .arg(httpCode)
+                                       .arg(m_coprProfile.normalizedCoprUrl());
+            } else {
+                m_coprTestStatus = tr("COPR connection failed: %1").arg(!apiErr.isEmpty() ? apiErr : errStr);
+            }
+            appendLog("COPR auth-check failed: " + m_coprTestStatus + "\n");
+        }
+        emit coprAccountChanged();
+    });
+}
+
+void Backend::createCoprProject(const QString &projectName,
+                                const QStringList &chroots,
+                                const QString &description) {
+    clearError();
+    if (!m_developerMode) {
+        setError(tr("Enable Developer Mode in Settings to register RPM repositories on Fedora COPR."));
+        return;
+    }
+    if (!m_coprProfile.hasCredentials()) {
+        setError(tr("Save your Fedora COPR credentials in Settings → Developer Mode first."));
+        return;
+    }
+    const QString cleanProj = CoprPublisher::sanitizeProjectName(
+        projectName.isEmpty() ? m_coprProfile.defaultProject : projectName);
+    if (cleanProj.isEmpty()) {
+        setError(tr("Enter a valid COPR repository name (letters, numbers, hyphens)."));
+        return;
+    }
+    const QStringList targetChroots = chroots.isEmpty()
+                                          ? (m_coprProfile.chroots.isEmpty()
+                                                 ? CoprPublisher::defaultChrootsForFedora(m_cachedFedoraVersion)
+                                                 : m_coprProfile.chroots)
+                                          : chroots;
+
+    const QString base = m_coprProfile.normalizedCoprUrl();
+    const QUrl url(QString("%1/api_3/project/add/%2")
+                       .arg(base, QString::fromUtf8(QUrl::toPercentEncoding(m_coprProfile.username))));
+    QNetworkRequest req = makeRequest(url);
+    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    req.setRawHeader("Authorization", CoprPublisher::basicAuthHeader(m_coprProfile));
+    req.setRawHeader("Accept", "application/json");
+
+    QJsonObject payload;
+    payload["name"] = cleanProj;
+    QJsonArray chArr;
+    for (const QString &c : targetChroots)
+        chArr.append(c);
+    payload["chroots"] = chArr;
+    payload["description"] = description.trimmed().isEmpty()
+                                 ? tr("Fedora RPM repository published with Parcel.")
+                                 : description.trimmed();
+    payload["instructions"] = QString("sudo dnf copr enable %1/%2").arg(m_coprProfile.username, cleanProj);
+
+    setBusy(true, tr("Registering COPR repository %1/%2…").arg(m_coprProfile.username, cleanProj), -1.0, base);
+    appendLog(QString("\n=== Registering Fedora COPR repository %1/%2 ===\n").arg(m_coprProfile.username, cleanProj));
+
+    QNetworkReply *reply = m_network.post(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, cleanProj]() {
+        const int httpCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray body = reply->readAll();
+        const QNetworkReply::NetworkError netErr = reply->error();
+        const QString errStr = reply->errorString();
+        reply->deleteLater();
+        setBusy(false);
+
+        const QJsonObject obj = QJsonDocument::fromJson(body).object();
+        const QString apiErr = obj.value("error").toString();
+        if (netErr == QNetworkReply::NoError && httpCode >= 200 && httpCode < 300) {
+            const QString fullName = m_coprProfile.username + "/" + cleanProj;
+            const QString repoUrl = m_coprProfile.normalizedCoprUrl() + "/coprs/" + fullName + "/";
+            appendLog("Registered COPR RPM repo: " + repoUrl + "\n");
+            appendLog("Users can enable with: sudo dnf copr enable " + fullName + "\n");
+            showToast(tr("Registered COPR repository %1").arg(fullName), false, true, tr("Parcel: COPR Ready"));
+            emit operationFinished(true);
+        } else if (apiErr.contains("already have a project", Qt::CaseInsensitive) ||
+                   apiErr.contains("already exists", Qt::CaseInsensitive)) {
+            const QString fullName = m_coprProfile.username + "/" + cleanProj;
+            appendLog("COPR repository already exists: " + fullName + "\n");
+            showToast(tr("COPR repository %1 is already registered and ready").arg(fullName), false, false);
+            emit operationFinished(true);
+        } else {
+            setError(tr("Failed to register COPR repository %1/%2: %3")
+                         .arg(m_coprProfile.username, cleanProj, !apiErr.isEmpty() ? apiErr : errStr));
+            emit operationFinished(false);
+        }
+    });
+}
+
+QVariantMap Backend::exportCoprCredentials(const QString &filePathOrUrl) {
+    clearError();
+    QString dest = filePathOrUrl.trimmed();
+    if (dest.startsWith("file://"))
+        dest = QUrl(dest).toLocalFile();
+    if (dest.isEmpty())
+        dest = CoprPublisher::defaultBackupFilePath(m_manifest.dataDir());
+
+    QString err;
+    if (!CoprPublisher::exportCredentialsBundle(m_coprProfile, dest, &err)) {
+        setError(err);
+        return {{"ok", false}, {"error", err}};
+    }
+    m_coprProfile.backupPath = dest;
+    CoprPublisher::saveProfile(m_manifest.dataDir(), m_coprProfile);
+    emit coprAccountChanged();
+    const QString msg = tr("Exported COPR credentials backup (mode 0600) to %1").arg(dest);
+    appendLog(msg + "\n");
+    showToast(msg, false, false);
+    return {{"ok", true}, {"backupPath", dest}};
+}
+
+QVariantMap Backend::importCoprCredentials(const QString &filePathOrUrl) {
+    clearError();
+    QString src = filePathOrUrl.trimmed();
+    if (src.startsWith("file://"))
+        src = QUrl(src).toLocalFile();
+    const auto res = CoprPublisher::importCredentialsBundle(src, m_manifest.dataDir());
+    if (!res.ok) {
+        setError(res.error);
+        return res.toVariantMap();
+    }
+    m_coprProfile = res.profile;
+    if (m_coprProfile.chroots.isEmpty())
+        m_coprProfile.chroots = CoprPublisher::defaultChrootsForFedora(m_cachedFedoraVersion);
+    m_coprTestStatus = tr("Imported COPR credentials for %1 — click Test Connection to verify.")
+                           .arg(m_coprProfile.username);
+    emit coprAccountChanged();
+    const QString msg = tr("Imported Fedora COPR credentials (%1)").arg(m_coprProfile.username);
+    appendLog(msg + " from " + src + "\n");
+    showToast(msg, false, false);
+    return res.toVariantMap();
+}
+
+void Backend::publishAppToCopr(const QString &id,
+                               const QString &projectName,
+                               const QStringList &chroots,
+                               const QString &description) {
+    clearError();
+    if (!m_developerMode) {
+        setError(tr("Enable Developer Mode in Settings to publish apps to a Fedora COPR RPM repository."));
+        return;
+    }
+    if (m_busy || m_activeProcess) {
+        setError(tr("Another operation is currently running. Wait for it to finish before publishing."));
+        return;
+    }
+    if (!m_coprProfile.hasCredentials()) {
+        setError(tr("Register and save your Fedora COPR credentials in Settings → Developer Mode first."));
+        return;
+    }
+    const auto found = m_manifest.find(id);
+    if (!found.has_value()) {
+        setError(tr("App not found in Parcel manifest."));
+        return;
+    }
+    const ParcelApp &app = *found;
+    const QString cleanProj = CoprPublisher::sanitizeProjectName(
+        projectName.isEmpty() ? m_coprProfile.defaultProject : projectName);
+    if (cleanProj.isEmpty()) {
+        setError(tr("Enter a valid COPR project name."));
+        return;
+    }
+    const QStringList targetChroots = chroots.isEmpty()
+                                          ? (m_coprProfile.chroots.isEmpty()
+                                                 ? CoprPublisher::defaultChrootsForFedora(m_cachedFedoraVersion)
+                                                 : m_coprProfile.chroots)
+                                          : chroots;
+
+    const QString rpmbuild = QStandardPaths::findExecutable("rpmbuild");
+    if (rpmbuild.isEmpty()) {
+        setError(tr("rpmbuild (rpm-build) is required to package an SRPM for Fedora COPR. Install 'rpm-build' first."));
+        return;
+    }
+
+    const QString slug = Parsers::sanitizeSlug(app.name.isEmpty() ? app.displayName : app.name);
+    const QString topDir = m_manifest.dataDir() + "/copr-build/" + slug;
+    QDir(topDir).removeRecursively();
+    for (const QString &sub : {QStringLiteral("BUILD"), QStringLiteral("RPMS"),
+                               QStringLiteral("SOURCES"), QStringLiteral("SPECS"), QStringLiteral("SRPMS")}) {
+        if (!QDir().mkpath(topDir + "/" + sub)) {
+            setError(tr("Could not create SRPM build directory %1").arg(topDir));
+            return;
+        }
+    }
+
+    QString specText;
+    QString sourceFile;
+
+    // 1. Reuse verified RPM .spec if this app was converted with Parcel
+    if (!app.specPath.isEmpty()) {
+        const QFileInfoList specs = QDir(app.specPath).entryInfoList({"*.spec"}, QDir::Files);
+        if (!specs.isEmpty()) {
+            QFile sf(specs.first().absoluteFilePath());
+            if (sf.open(QIODevice::ReadOnly | QIODevice::Text))
+                specText = QString::fromUtf8(sf.readAll());
+        }
+        // Copy any staged source files alongside the spec
+        const QDir origSources(QDir(app.specPath).filePath("../SOURCES"));
+        if (origSources.exists()) {
+            for (const QFileInfo &fi : origSources.entryInfoList(QDir::Files)) {
+                QFile::copy(fi.absoluteFilePath(), topDir + "/SOURCES/" + fi.fileName());
+                if (sourceFile.isEmpty())
+                    sourceFile = fi.absoluteFilePath();
+            }
+        }
+    }
+
+    // 2. Otherwise auto-generate a Fedora RPM .spec from the app's local file (AppImage / .deb / archive)
+    if (specText.isEmpty()) {
+        const QString cand = !app.localPath.isEmpty() && QFileInfo::exists(app.localPath) && QFileInfo(app.localPath).isFile()
+                                 ? app.localPath
+                                 : (!app.binaryPath.isEmpty() && QFileInfo::exists(app.binaryPath) && QFileInfo(app.binaryPath).isFile()
+                                        ? app.binaryPath
+                                        : QString());
+        if (cand.isEmpty()) {
+            setError(tr("%1 does not have a local .spec or package file (.AppImage, .deb, archive) to build an SRPM. Use 'Publish Local File / .spec' in Settings → Developer Mode instead.").arg(app.displayName));
+            return;
+        }
+        sourceFile = cand;
+        const QString fileName = QFileInfo(cand).fileName();
+        const QString cat = app.menuCategory.isEmpty() ? QStringLiteral("Auto (Recommended)") : app.menuCategory;
+        if (app.kind == "archive") {
+            const auto meta = PackageInspector::inspectArchive(cand);
+            if (!meta.valid) {
+                setError(tr("Could not inspect archive for SRPM packaging: %1").arg(meta.error));
+                return;
+            }
+            specText = PackageInspector::generateRpmSpecFromArchive(fileName, meta, cat);
+        } else if (app.kind == "deb") {
+            const auto meta = PackageInspector::inspectDeb(cand);
+            if (!meta.valid) {
+                setError(tr("Could not inspect .deb for SRPM packaging: %1").arg(meta.error));
+                return;
+            }
+            specText = PackageInspector::generateRpmSpecFromDeb(fileName, meta);
+        } else if (app.kind == "appimage") {
+            specText = PackageInspector::generateRpmSpecFromAppImage(
+                fileName, slug, app.displayName.isEmpty() ? slug : app.displayName,
+                app.installedVersion.isEmpty() ? QStringLiteral("1.0.0") : app.installedVersion,
+                app.description.isEmpty() ? app.displayName : app.description,
+                app.url, cat);
+        } else if (app.kind == "flatpakbundle" || app.kind == "flatpakref") {
+            const auto meta = (app.kind == "flatpakref" || cand.endsWith(".flatpakref", Qt::CaseInsensitive))
+                                  ? PackageInspector::inspectFlatpakRef(cand)
+                                  : PackageInspector::inspectFlatpakBundle(cand);
+            if (!meta.valid) {
+                setError(tr("Could not inspect Flatpak file for SRPM packaging: %1").arg(meta.error));
+                return;
+            }
+            specText = PackageInspector::generateRpmSpecFromFlatpak(fileName, meta, cat);
+        } else {
+            setError(tr("%1 is already an upstream package (%2). To publish your own software, select a local AppImage, archive, .deb, .flatpak, or use 'Publish Local File / .spec' in Settings → Developer Mode.")
+                         .arg(app.displayName, app.source));
+            return;
+        }
+        const QString staged = topDir + "/SOURCES/" + fileName;
+        if (!QFile::link(cand, staged) && !QFile::copy(cand, staged)) {
+            setError(tr("Could not stage source file %1").arg(cand));
+            return;
+        }
+    }
+
+    const QString specFile = topDir + "/SPECS/" + slug + ".spec";
+    QSaveFile sf(specFile);
+    if (!sf.open(QIODevice::WriteOnly | QIODevice::Truncate) ||
+        sf.write(specText.toUtf8()) < 0 || !sf.commit()) {
+        setError(tr("Could not write RPM spec file %1").arg(specFile));
+        return;
+    }
+
+    setBusy(true, tr("Building SRPM for %1…").arg(app.displayName), 0.25, tr("Running rpmbuild -bs…"));
+    appendLog(QString("\n=== Building SRPM for Fedora COPR (%1/%2) ===\n").arg(m_coprProfile.username, cleanProj));
+    appendLog(QString("$ rpmbuild -bs --define \"_topdir %1\" %2\n").arg(topDir, specFile));
+
+    m_processLineBuffer.clear();
+    m_activeProcess = new QProcess(this);
+    m_activeProcess->setWorkingDirectory(topDir);
+    m_activeProcess->setChildProcessModifier([]() { ::setpgid(0, 0); });
+    m_activeProcess->setStandardInputFile(QProcess::nullDevice());
+    m_activeProcess->setProcessChannelMode(QProcess::MergedChannels);
+
+    connect(m_activeProcess, &QProcess::readyReadStandardOutput, this, [this]() {
+        if (m_activeProcess)
+            consumeProcessOutput(QString::fromUtf8(m_activeProcess->readAllStandardOutput()), true);
+    });
+
+    const QString appId = app.id;
+    const QString appVer = app.installedVersion;
+    const QString appDisplay = app.displayName;
+    connect(m_activeProcess, &QProcess::finished, this, [=](int code, QProcess::ExitStatus status) {
+        if (m_activeProcess) {
+            consumeProcessOutput(QString::fromUtf8(m_activeProcess->readAllStandardOutput()), true);
+            m_activeProcess->deleteLater();
+            m_activeProcess = nullptr;
+        }
+        if (status != QProcess::NormalExit || code != 0) {
+            setBusy(false);
+            setError(tr("rpmbuild -bs failed for %1 (exit %2). Check Activity Log.").arg(appDisplay).arg(code));
+            emit operationFinished(false);
+            return;
+        }
+        const QFileInfoList srpms = QDir(topDir + "/SRPMS").entryInfoList({"*.src.rpm"}, QDir::Files, QDir::Time);
+        if (srpms.isEmpty()) {
+            setBusy(false);
+            setError(tr("rpmbuild -bs completed, but no .src.rpm was produced."));
+            emit operationFinished(false);
+            return;
+        }
+        const QString srpmPath = srpms.first().absoluteFilePath();
+        appendLog("Built SRPM: " + srpmPath + "\n");
+        ensureCoprProjectAndUploadSrpm(srpmPath, cleanProj, targetChroots, description, appId, appVer, appDisplay);
+    });
+
+    m_activeProcess->start(rpmbuild, {"-bs", "--define", "_topdir " + topDir, specFile});
+}
+
+void Backend::publishLocalFileToCopr(const QString &filePathOrUrl,
+                                     const QString &projectName,
+                                     const QStringList &chroots,
+                                     const QString &description) {
+    clearError();
+    if (!m_developerMode) {
+        setError(tr("Enable Developer Mode in Settings to publish to a Fedora COPR RPM repository."));
+        return;
+    }
+    if (m_busy || m_activeProcess) {
+        setError(tr("Another operation is currently running."));
+        return;
+    }
+    if (!m_coprProfile.hasCredentials()) {
+        setError(tr("Register and save your Fedora COPR credentials in Settings → Developer Mode first."));
+        return;
+    }
+
+    QString path = filePathOrUrl.trimmed();
+    if (path.startsWith("file://"))
+        path = QUrl(path).toLocalFile();
+    const QFileInfo fi(path);
+    if (!fi.exists() || !fi.isFile()) {
+        setError(tr("Package file not found: %1").arg(path));
+        return;
+    }
+
+    const QString cleanProj = CoprPublisher::sanitizeProjectName(
+        projectName.isEmpty() ? m_coprProfile.defaultProject : projectName);
+    if (cleanProj.isEmpty()) {
+        setError(tr("Enter a valid COPR repository name."));
+        return;
+    }
+    const QStringList targetChroots = chroots.isEmpty()
+                                          ? (m_coprProfile.chroots.isEmpty()
+                                                 ? CoprPublisher::defaultChrootsForFedora(m_cachedFedoraVersion)
+                                                 : m_coprProfile.chroots)
+                                          : chroots;
+
+    // Direct .src.rpm upload!
+    if (fi.fileName().endsWith(".src.rpm", Qt::CaseInsensitive)) {
+        appendLog(QString("\n=== Publishing SRPM %1 to Fedora COPR (%2/%3) ===\n")
+                      .arg(fi.fileName(), m_coprProfile.username, cleanProj));
+        ensureCoprProjectAndUploadSrpm(fi.absoluteFilePath(), cleanProj, targetChroots,
+                                       description, {}, {}, fi.completeBaseName());
+        return;
+    }
+
+    const QString rpmbuild = QStandardPaths::findExecutable("rpmbuild");
+    if (rpmbuild.isEmpty()) {
+        setError(tr("rpmbuild (rpm-build) is required to build an SRPM for Fedora COPR."));
+        return;
+    }
+
+    const QString slug = Parsers::sanitizeSlug(fi.completeBaseName());
+    const QString topDir = m_manifest.dataDir() + "/copr-build/" + slug;
+    QDir(topDir).removeRecursively();
+    for (const QString &sub : {QStringLiteral("BUILD"), QStringLiteral("RPMS"),
+                               QStringLiteral("SOURCES"), QStringLiteral("SPECS"), QStringLiteral("SRPMS")}) {
+        QDir().mkpath(topDir + "/" + sub);
+    }
+
+    QString specFile;
+    if (fi.fileName().endsWith(".spec", Qt::CaseInsensitive)) {
+        specFile = topDir + "/SPECS/" + fi.fileName();
+        QFile::copy(fi.absoluteFilePath(), specFile);
+        // Copy sibling source tarballs if sitting next to the .spec or in ../SOURCES
+        const QDir specDir = fi.absoluteDir();
+        for (const QFileInfo &sib : specDir.entryInfoList(QDir::Files)) {
+            if (sib.fileName() != fi.fileName())
+                QFile::copy(sib.absoluteFilePath(), topDir + "/SOURCES/" + sib.fileName());
+        }
+        const QDir parentSources(specDir.filePath("../SOURCES"));
+        if (parentSources.exists()) {
+            for (const QFileInfo &sib : parentSources.entryInfoList(QDir::Files))
+                QFile::copy(sib.absoluteFilePath(), topDir + "/SOURCES/" + sib.fileName());
+        }
+    } else {
+        const QString kind = Parsers::classifyFilename(fi.fileName());
+        QString specText;
+        if (kind == "archive") {
+            const auto meta = PackageInspector::inspectArchive(fi.absoluteFilePath());
+            if (!meta.valid) {
+                setError(tr("Could not inspect archive: %1").arg(meta.error));
+                return;
+            }
+            specText = PackageInspector::generateRpmSpecFromArchive(fi.fileName(), meta);
+        } else if (kind == "deb") {
+            const auto meta = PackageInspector::inspectDeb(fi.absoluteFilePath());
+            if (!meta.valid) {
+                setError(tr("Could not inspect .deb: %1").arg(meta.error));
+                return;
+            }
+            specText = PackageInspector::generateRpmSpecFromDeb(fi.fileName(), meta);
+        } else if (kind == "appimage") {
+            const auto info = Parsers::parseLocalPackageFile(fi.absoluteFilePath());
+            specText = PackageInspector::generateRpmSpecFromAppImage(
+                fi.fileName(), info.valid ? info.name : slug,
+                info.valid ? info.displayName : slug,
+                info.version.isEmpty() ? QStringLiteral("1.0.0") : info.version,
+                (info.valid ? info.displayName : slug) + QStringLiteral(" packaged for Fedora"),
+                {}, QStringLiteral("Auto (Recommended)"));
+        } else if (kind == "flatpakbundle" || kind == "flatpakref") {
+            const auto meta = (kind == "flatpakref")
+                                  ? PackageInspector::inspectFlatpakRef(fi.absoluteFilePath())
+                                  : PackageInspector::inspectFlatpakBundle(fi.absoluteFilePath());
+            if (!meta.valid) {
+                setError(tr("Could not inspect Flatpak file: %1").arg(meta.error));
+                return;
+            }
+            specText = PackageInspector::generateRpmSpecFromFlatpak(fi.fileName(), meta);
+        } else {
+            setError(tr("Select a .src.rpm, .spec, .AppImage, .deb, .flatpak, or Linux archive (.tar.* / .zip) to publish to COPR."));
+            return;
+        }
+        QFile::link(fi.absoluteFilePath(), topDir + "/SOURCES/" + fi.fileName()) ||
+            QFile::copy(fi.absoluteFilePath(), topDir + "/SOURCES/" + fi.fileName());
+        specFile = topDir + "/SPECS/" + slug + ".spec";
+        QSaveFile sf(specFile);
+        if (!sf.open(QIODevice::WriteOnly | QIODevice::Truncate) ||
+            sf.write(specText.toUtf8()) < 0 || !sf.commit()) {
+            setError(tr("Could not write generated spec file."));
+            return;
+        }
+    }
+
+    setBusy(true, tr("Building SRPM from %1…").arg(fi.fileName()), 0.25, tr("Running rpmbuild -bs…"));
+    appendLog(QString("\n=== Building SRPM from %1 for Fedora COPR (%2/%3) ===\n")
+                  .arg(fi.fileName(), m_coprProfile.username, cleanProj));
+
+    m_processLineBuffer.clear();
+    m_activeProcess = new QProcess(this);
+    m_activeProcess->setWorkingDirectory(topDir);
+    m_activeProcess->setChildProcessModifier([]() { ::setpgid(0, 0); });
+    m_activeProcess->setStandardInputFile(QProcess::nullDevice());
+    m_activeProcess->setProcessChannelMode(QProcess::MergedChannels);
+
+    connect(m_activeProcess, &QProcess::readyReadStandardOutput, this, [this]() {
+        if (m_activeProcess)
+            consumeProcessOutput(QString::fromUtf8(m_activeProcess->readAllStandardOutput()), true);
+    });
+
+    const QString label = fi.completeBaseName();
+    connect(m_activeProcess, &QProcess::finished, this, [=](int code, QProcess::ExitStatus status) {
+        if (m_activeProcess) {
+            consumeProcessOutput(QString::fromUtf8(m_activeProcess->readAllStandardOutput()), true);
+            m_activeProcess->deleteLater();
+            m_activeProcess = nullptr;
+        }
+        if (status != QProcess::NormalExit || code != 0) {
+            setBusy(false);
+            setError(tr("rpmbuild -bs failed for %1 (exit %2). Check Activity Log.").arg(label).arg(code));
+            emit operationFinished(false);
+            return;
+        }
+        const QFileInfoList srpms = QDir(topDir + "/SRPMS").entryInfoList({"*.src.rpm"}, QDir::Files, QDir::Time);
+        if (srpms.isEmpty()) {
+            setBusy(false);
+            setError(tr("rpmbuild -bs finished, but no .src.rpm was produced."));
+            emit operationFinished(false);
+            return;
+        }
+        ensureCoprProjectAndUploadSrpm(srpms.first().absoluteFilePath(), cleanProj, targetChroots,
+                                       description, {}, {}, label);
+    });
+
+    m_activeProcess->start(rpmbuild, {"-bs", "--define", "_topdir " + topDir, specFile});
+}
+
+void Backend::ensureCoprProjectAndUploadSrpm(const QString &srpmPath,
+                                             const QString &projectName,
+                                             const QStringList &chroots,
+                                             const QString &description,
+                                             const QString &publishedAppId,
+                                             const QString &publishedVer,
+                                             const QString &pkgLabel) {
+    const QString base = m_coprProfile.normalizedCoprUrl();
+    setBusy(true, tr("Checking COPR repository %1/%2…").arg(m_coprProfile.username, projectName), 0.48, base);
+
+    QUrl checkUrl(base + QStringLiteral("/api_3/project"));
+    QUrlQuery q;
+    q.addQueryItem("ownername", m_coprProfile.username);
+    q.addQueryItem("projectname", projectName);
+    checkUrl.setQuery(q);
+
+    QNetworkRequest req = makeRequest(checkUrl);
+    req.setRawHeader("Authorization", CoprPublisher::basicAuthHeader(m_coprProfile));
+    req.setRawHeader("Accept", "application/json");
+
+    QNetworkReply *reply = m_network.get(req);
+    connect(reply, &QNetworkReply::finished, this, [=]() {
+        const int httpCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        reply->deleteLater();
+
+        if (httpCode >= 200 && httpCode < 300) {
+            appendLog(QString("Using existing COPR repository: %1/%2\n").arg(m_coprProfile.username, projectName));
+            uploadSrpmToCopr(srpmPath, projectName, publishedAppId, publishedVer, pkgLabel);
+            return;
+        }
+
+        // Repository does not exist yet — automatically register it on Fedora COPR!
+        setBusy(true, tr("Registering new COPR repository %1/%2…").arg(m_coprProfile.username, projectName), 0.58, base);
+        appendLog(QString("Registering new Fedora COPR repository %1/%2…\n").arg(m_coprProfile.username, projectName));
+
+        const QUrl addUrl(QString("%1/api_3/project/add/%2")
+                              .arg(base, QString::fromUtf8(QUrl::toPercentEncoding(m_coprProfile.username))));
+        QNetworkRequest addReq = makeRequest(addUrl);
+        addReq.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+        addReq.setRawHeader("Authorization", CoprPublisher::basicAuthHeader(m_coprProfile));
+        addReq.setRawHeader("Accept", "application/json");
+
+        QJsonObject payload;
+        payload["name"] = projectName;
+        QJsonArray chArr;
+        for (const QString &c : chroots)
+            chArr.append(c);
+        payload["chroots"] = chArr;
+        payload["description"] = description.trimmed().isEmpty()
+                                     ? tr("Fedora RPM repository published via Parcel.")
+                                     : description.trimmed();
+        payload["instructions"] = QString("sudo dnf copr enable %1/%2").arg(m_coprProfile.username, projectName);
+
+        QNetworkReply *addReply = m_network.post(addReq, QJsonDocument(payload).toJson(QJsonDocument::Compact));
+        connect(addReply, &QNetworkReply::finished, this, [=]() {
+            const int addCode = addReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            const QByteArray addBody = addReply->readAll();
+            const QString addErrStr = addReply->errorString();
+            addReply->deleteLater();
+
+            const QJsonObject obj = QJsonDocument::fromJson(addBody).object();
+            const QString apiErr = obj.value("error").toString();
+            if ((addCode >= 200 && addCode < 300) ||
+                apiErr.contains("already have a project", Qt::CaseInsensitive) ||
+                apiErr.contains("already exists", Qt::CaseInsensitive)) {
+                appendLog(QString("COPR repository %1/%2 ready.\n").arg(m_coprProfile.username, projectName));
+                uploadSrpmToCopr(srpmPath, projectName, publishedAppId, publishedVer, pkgLabel);
+            } else {
+                setBusy(false);
+                setError(tr("Could not register COPR repository %1/%2: %3")
+                             .arg(m_coprProfile.username, projectName, !apiErr.isEmpty() ? apiErr : addErrStr));
+                emit operationFinished(false);
+            }
+        });
+    });
+}
+
+void Backend::uploadSrpmToCopr(const QString &srpmPath,
+                               const QString &projectName,
+                               const QString &publishedAppId,
+                               const QString &publishedVer,
+                               const QString &pkgLabel) {
+    auto *srpmFile = new QFile(srpmPath);
+    if (!srpmFile->open(QIODevice::ReadOnly)) {
+        delete srpmFile;
+        setBusy(false);
+        setError(tr("Could not open SRPM for upload: %1").arg(srpmPath));
+        emit operationFinished(false);
+        return;
+    }
+
+    auto *multiPart = new QHttpMultiPart(QHttpMultiPart::FormDataType);
+    srpmFile->setParent(multiPart);
+
+    QHttpPart ownerPart;
+    ownerPart.setHeader(QNetworkRequest::ContentDispositionHeader, QVariant(QStringLiteral("form-data; name=\"ownername\"")));
+    ownerPart.setBody(m_coprProfile.username.toUtf8());
+    multiPart->append(ownerPart);
+
+    QHttpPart projPart;
+    projPart.setHeader(QNetworkRequest::ContentDispositionHeader, QVariant(QStringLiteral("form-data; name=\"projectname\"")));
+    projPart.setBody(projectName.toUtf8());
+    multiPart->append(projPart);
+
+    QHttpPart filePart;
+    filePart.setHeader(QNetworkRequest::ContentTypeHeader, QVariant(QStringLiteral("application/x-rpm")));
+    filePart.setHeader(QNetworkRequest::ContentDispositionHeader,
+                       QVariant(QString("form-data; name=\"pkgs\"; filename=\"%1\"").arg(QFileInfo(srpmPath).fileName())));
+    filePart.setBodyDevice(srpmFile);
+    multiPart->append(filePart);
+
+    const QString base = m_coprProfile.normalizedCoprUrl();
+    const QUrl uploadUrl(base + QStringLiteral("/api_3/build/create/upload"));
+    QNetworkRequest req = makeRequest(uploadUrl);
+    req.setTransferTimeout(180000);
+    req.setRawHeader("Authorization", CoprPublisher::basicAuthHeader(m_coprProfile));
+    req.setRawHeader("Accept", "application/json");
+
+    setBusy(true, tr("Uploading %1 to Fedora COPR (%2/%3)…").arg(pkgLabel, m_coprProfile.username, projectName), 0.72, QFileInfo(srpmPath).fileName());
+    appendLog(QString("Uploading %1 to %2/api_3/build/create/upload…\n").arg(QFileInfo(srpmPath).fileName(), base));
+
+    QNetworkReply *reply = m_network.post(req, multiPart);
+    multiPart->setParent(reply);
+    m_activeReply = reply;
+
+    connect(reply, &QNetworkReply::uploadProgress, this, [this](qint64 sent, qint64 total) {
+        if (total > 0) {
+            const double frac = static_cast<double>(sent) / static_cast<double>(total);
+            setBusy(true, m_busyAction, 0.72 + 0.25 * frac,
+                    QString("%1 / %2").arg(Parsers::formatByteSize(sent), Parsers::formatByteSize(total)));
+        }
+    });
+
+    connect(reply, &QNetworkReply::finished, this, [=]() {
+        if (m_activeReply == reply)
+            m_activeReply = nullptr;
+        const int httpCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray body = reply->readAll();
+        const QNetworkReply::NetworkError netErr = reply->error();
+        const QString errStr = reply->errorString();
+        reply->deleteLater();
+        setBusy(false);
+
+        const QJsonObject obj = QJsonDocument::fromJson(body).object();
+        const QString apiErr = obj.value("error").toString();
+        if (netErr != QNetworkReply::NoError || httpCode < 200 || httpCode >= 300) {
+            setError(tr("COPR upload failed (HTTP %1): %2")
+                         .arg(httpCode)
+                         .arg(!apiErr.isEmpty() ? apiErr : errStr));
+            appendLog("COPR upload failed: " + QString::fromUtf8(body) + "\n");
+            emit operationFinished(false);
+            return;
+        }
+
+        const qint64 buildId = obj.value("id").toVariant().toLongLong();
+        const QString fullRepo = m_coprProfile.username + "/" + projectName;
+        const QString buildUrl = buildId > 0
+                                     ? QString("%1/coprs/%2/build/%3/").arg(base, fullRepo).arg(buildId)
+                                     : QString("%1/coprs/%2/").arg(base, fullRepo);
+
+        if (!publishedAppId.isEmpty()) {
+            if (auto tracked = m_manifest.find(publishedAppId); tracked.has_value()) {
+                ParcelApp updated = *tracked;
+                updated.coprPublishedProject = fullRepo;
+                updated.coprPublishedVersion = publishedVer;
+                updated.coprBuildUrl = buildUrl;
+                m_manifest.upsert(updated);
+                m_manifest.save();
+                notifyInstalledAppsChanged();
+            }
+        }
+
+        appendLog(QString("Submitted Fedora COPR build #%1: %2\n").arg(buildId).arg(buildUrl));
+        appendLog(QString("Share with other Fedora users:\n  sudo dnf copr enable %1\n  sudo dnf install %2\n")
+                      .arg(fullRepo, Parsers::sanitizeSlug(pkgLabel)));
+        const QString doneMsg = tr("Published %1 to Fedora COPR (%2) — build #%3 queued!")
+                                    .arg(pkgLabel, fullRepo)
+                                    .arg(buildId);
+        showToast(doneMsg, false, true, tr("Parcel: Published to COPR"));
+        emit operationFinished(true);
+    });
 }

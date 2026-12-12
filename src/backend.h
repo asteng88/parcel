@@ -13,7 +13,7 @@
 #include <QVariantMap>
 
 #include "askpass.h"
-#include "aur_publisher.h"
+#include "copr_publisher.h"
 #include "manifest.h"
 #include "menu_manager.h"
 #include "package_inspector.h"
@@ -27,6 +27,9 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList installedApps READ installedApps NOTIFY installedAppsChanged)
     Q_PROPERTY(QVariantList searchResults READ searchResults NOTIFY searchResultsChanged)
     Q_PROPERTY(int searchResultsCount READ searchResultsCount NOTIFY searchResultsChanged)
+    Q_PROPERTY(int totalSearchResultsCount READ totalSearchResultsCount NOTIFY searchResultsChanged)
+    Q_PROPERTY(QString categoryFilter READ categoryFilter WRITE setCategoryFilter NOTIFY categoryFilterChanged)
+    Q_PROPERTY(QVariantList searchCategories READ searchCategories NOTIFY searchResultsChanged)
     Q_PROPERTY(QVariantList downloadPackages READ downloadPackages NOTIFY downloadsChanged)
     Q_PROPERTY(int downloadsCount READ downloadsCount NOTIFY downloadsChanged)
     Q_PROPERTY(QString downloadsDir READ downloadsDir NOTIFY downloadsDirChanged)
@@ -49,15 +52,10 @@ class Backend : public QObject {
     Q_PROPERTY(QString activityLog READ activityLog NOTIFY activityLogChanged)
     Q_PROPERTY(bool authPromptPending READ authPromptPending NOTIFY authPromptChanged)
     Q_PROPERTY(QString authPromptMessage READ authPromptMessage NOTIFY authPromptChanged)
-    Q_PROPERTY(bool aurCleanBuild READ aurCleanBuild WRITE setAurCleanBuild NOTIFY aurOptionsChanged)
-    Q_PROPERTY(bool aurSkipDiff READ aurSkipDiff WRITE setAurSkipDiff NOTIFY aurOptionsChanged)
-    Q_PROPERTY(bool aurSkipEdit READ aurSkipEdit WRITE setAurSkipEdit NOTIFY aurOptionsChanged)
-    Q_PROPERTY(bool aurSkipUpgradeMenu READ aurSkipUpgradeMenu WRITE setAurSkipUpgradeMenu NOTIFY aurOptionsChanged)
-    Q_PROPERTY(bool aurKeepMakeDeps READ aurKeepMakeDeps WRITE setAurKeepMakeDeps NOTIFY aurOptionsChanged)
-    Q_PROPERTY(bool plainTextLog READ plainTextLog WRITE setPlainTextLog NOTIFY aurOptionsChanged)
-    Q_PROPERTY(bool autoCheckUpdates READ autoCheckUpdates WRITE setAutoCheckUpdates NOTIFY aurOptionsChanged)
-    Q_PROPERTY(bool desktopNotifications READ desktopNotifications WRITE setDesktopNotifications NOTIFY aurOptionsChanged)
-    Q_PROPERTY(bool defaultAddToMenu READ defaultAddToMenu WRITE setDefaultAddToMenu NOTIFY aurOptionsChanged)
+    Q_PROPERTY(bool plainTextLog READ plainTextLog WRITE setPlainTextLog NOTIFY optionsChanged)
+    Q_PROPERTY(bool autoCheckUpdates READ autoCheckUpdates WRITE setAutoCheckUpdates NOTIFY optionsChanged)
+    Q_PROPERTY(bool desktopNotifications READ desktopNotifications WRITE setDesktopNotifications NOTIFY optionsChanged)
+    Q_PROPERTY(bool defaultAddToMenu READ defaultAddToMenu WRITE setDefaultAddToMenu NOTIFY optionsChanged)
     Q_PROPERTY(QStringList menuCategoryChoices READ menuCategoryChoices CONSTANT)
     Q_PROPERTY(bool flatpakAvailable READ flatpakAvailable NOTIFY installedAppsChanged)
     Q_PROPERTY(QVariantMap inspectedLocalInfo READ inspectedLocalInfo NOTIFY inspectedLocalInfoChanged)
@@ -65,10 +63,6 @@ class Backend : public QObject {
     Q_PROPERTY(bool previousVersionPromptPending READ previousVersionPromptPending NOTIFY previousVersionPromptChanged)
     Q_PROPERTY(QString previousVersionPromptTitle READ previousVersionPromptTitle NOTIFY previousVersionPromptChanged)
     Q_PROPERTY(QString previousVersionPromptBody READ previousVersionPromptBody NOTIFY previousVersionPromptChanged)
-    Q_PROPERTY(QVariantMap aurAccount READ aurAccount NOTIFY aurAccountChanged)
-    Q_PROPERTY(bool aurAccountReady READ aurAccountReady NOTIFY aurAccountChanged)
-    Q_PROPERTY(bool aurTestingConnection READ aurTestingConnection NOTIFY aurAccountChanged)
-    Q_PROPERTY(QString aurTestStatus READ aurTestStatus NOTIFY aurAccountChanged)
     Q_PROPERTY(QVariantList duplicateMenuEntries READ duplicateMenuEntries NOTIFY duplicateMenuEntriesChanged)
     Q_PROPERTY(int duplicateMenuCount READ duplicateMenuCount NOTIFY duplicateMenuEntriesChanged)
     Q_PROPERTY(QVariantMap maintenanceInfo READ maintenanceInfo NOTIFY maintenanceInfoChanged)
@@ -82,12 +76,17 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList downgradeCandidates READ downgradeCandidates NOTIFY downgradeCandidatesChanged)
     Q_PROPERTY(QStringList versionLockedPackages READ versionLockedPackages NOTIFY versionLockedChanged)
     Q_PROPERTY(int selectedUpdateCount READ selectedUpdateCount NOTIFY installedAppsChanged)
-    Q_PROPERTY(bool skipFlatpakUpdates READ skipFlatpakUpdates WRITE setSkipFlatpakUpdates NOTIFY aurOptionsChanged)
-    Q_PROPERTY(bool skipAppImageUpdates READ skipAppImageUpdates WRITE setSkipAppImageUpdates NOTIFY aurOptionsChanged)
-    Q_PROPERTY(bool dnfBestAvailable READ dnfBestAvailable WRITE setDnfBestAvailable NOTIFY aurOptionsChanged)
-    Q_PROPERTY(bool dnfSkipBroken READ dnfSkipBroken WRITE setDnfSkipBroken NOTIFY aurOptionsChanged)
+    Q_PROPERTY(bool skipFlatpakUpdates READ skipFlatpakUpdates WRITE setSkipFlatpakUpdates NOTIFY optionsChanged)
+    Q_PROPERTY(bool skipAppImageUpdates READ skipAppImageUpdates WRITE setSkipAppImageUpdates NOTIFY optionsChanged)
+    Q_PROPERTY(bool dnfBestAvailable READ dnfBestAvailable WRITE setDnfBestAvailable NOTIFY optionsChanged)
+    Q_PROPERTY(bool dnfSkipBroken READ dnfSkipBroken WRITE setDnfSkipBroken NOTIFY optionsChanged)
+    Q_PROPERTY(bool developerMode READ developerMode WRITE setDeveloperMode NOTIFY optionsChanged)
     Q_PROPERTY(bool explicitOnlyFilter READ explicitOnlyFilter WRITE setExplicitOnlyFilter NOTIFY installedAppsChanged)
     Q_PROPERTY(QString fedoraVersion READ fedoraVersion CONSTANT)
+    Q_PROPERTY(QVariantMap coprAccount READ coprAccount NOTIFY coprAccountChanged)
+    Q_PROPERTY(bool coprTestingConnection READ coprTestingConnection NOTIFY coprAccountChanged)
+    Q_PROPERTY(QString coprTestStatus READ coprTestStatus NOTIFY coprAccountChanged)
+    Q_PROPERTY(QStringList availableCoprChroots READ availableCoprChroots CONSTANT)
 
 public:
     explicit Backend(const QString &dataDir = {}, bool autoReconcile = true,
@@ -97,6 +96,9 @@ public:
     QVariantList installedApps() const;
     QVariantList searchResults() const;
     int searchResultsCount() const { return m_searchResultsCache.size(); }
+    int totalSearchResultsCount() const { return m_mergedResults.size(); }
+    QString categoryFilter() const { return m_categoryFilter; }
+    QVariantList searchCategories() const { return m_searchCategories; }
     QVariantList downloadPackages() const { return m_downloadPackages; }
     int downloadsCount() const { return m_downloadPackages.size(); }
     QString downloadsDir() const { return m_downloadsDir; }
@@ -120,11 +122,6 @@ public:
     QString activityLog() const { return m_activityLog; }
     bool authPromptPending() const { return m_authPromptPending; }
     QString authPromptMessage() const { return m_authPromptMessage; }
-    bool aurCleanBuild() const { return m_aurCleanBuild; }
-    bool aurSkipDiff() const { return m_aurSkipDiff; }
-    bool aurSkipEdit() const { return m_aurSkipEdit; }
-    bool aurSkipUpgradeMenu() const { return m_aurSkipUpgradeMenu; }
-    bool aurKeepMakeDeps() const { return m_aurKeepMakeDeps; }
     bool plainTextLog() const { return m_plainTextLog; }
     bool autoCheckUpdates() const { return m_autoCheckUpdates; }
     bool desktopNotifications() const { return m_desktopNotifications; }
@@ -133,8 +130,13 @@ public:
     bool skipAppImageUpdates() const { return m_skipAppImageUpdates; }
     bool dnfBestAvailable() const { return m_dnfBestAvailable; }
     bool dnfSkipBroken() const { return m_dnfSkipBroken; }
+    bool developerMode() const { return m_developerMode; }
     bool explicitOnlyFilter() const { return m_explicitOnlyFilter; }
     QString fedoraVersion() const;
+    QVariantMap coprAccount() const { return m_coprProfile.toVariantMap(); }
+    bool coprTestingConnection() const { return m_coprTestingConnection; }
+    QString coprTestStatus() const { return m_coprTestStatus; }
+    QStringList availableCoprChroots() const;
     QStringList menuCategoryChoices() const { return MenuManager::categoryChoices(); }
     bool flatpakAvailable() const;
     QVariantMap inspectedLocalInfo() const { return m_inspectedLocalInfo; }
@@ -142,10 +144,6 @@ public:
     bool previousVersionPromptPending() const { return !m_previousVersionPlan.empty(); }
     QString previousVersionPromptTitle() const { return m_previousVersionPlan.title; }
     QString previousVersionPromptBody() const { return m_previousVersionPlan.body; }
-    QVariantMap aurAccount() const { return m_aurProfile.toVariantMap(); }
-    bool aurAccountReady() const { return m_aurProfile.hasKey() && m_aurProfile.sshConfigInstalled; }
-    bool aurTestingConnection() const { return m_aurTestingConnection; }
-    QString aurTestStatus() const { return m_aurTestStatus; }
     QVariantList duplicateMenuEntries() const { return m_duplicateMenuEntries; }
     int duplicateMenuCount() const { return m_duplicateMenuEntries.size(); }
     QVariantMap maintenanceInfo() const { return m_maintenanceInfo; }
@@ -159,15 +157,9 @@ public:
     QVariantList downgradeCandidates() const { return m_downgradeCandidates; }
     QStringList versionLockedPackages() const;
 
-    QStringList buildYayArgs(const QString &pkgName, bool isInstall, bool useAskpass) const;
     QStringList buildDnfArgs(const QString &action, const QStringList &targets) const;
     const Manifest &manifest() const { return m_manifest; }
 
-    Q_INVOKABLE void setAurCleanBuild(bool enabled);
-    Q_INVOKABLE void setAurSkipDiff(bool enabled);
-    Q_INVOKABLE void setAurSkipEdit(bool enabled);
-    Q_INVOKABLE void setAurSkipUpgradeMenu(bool enabled);
-    Q_INVOKABLE void setAurKeepMakeDeps(bool enabled);
     Q_INVOKABLE void setPlainTextLog(bool enabled);
     Q_INVOKABLE void setAutoCheckUpdates(bool enabled);
     Q_INVOKABLE void setDesktopNotifications(bool enabled);
@@ -176,10 +168,40 @@ public:
     Q_INVOKABLE void setSkipAppImageUpdates(bool enabled);
     Q_INVOKABLE void setDnfBestAvailable(bool enabled);
     Q_INVOKABLE void setDnfSkipBroken(bool enabled);
+    Q_INVOKABLE void setDeveloperMode(bool enabled);
     Q_INVOKABLE void setExplicitOnlyFilter(bool enabled);
-    Q_INVOKABLE void resetAurOptions();
+    Q_INVOKABLE void resetOptions();
+
+    // Developer Mode: Fedora COPR RPM repository registration, credentials & publishing
+    Q_INVOKABLE QVariantMap parseCoprConfigBlock(const QString &rawIni) const;
+    Q_INVOKABLE void saveCoprAccount(const QString &username,
+                                     const QString &login,
+                                     const QString &token,
+                                     const QString &coprUrl,
+                                     const QString &defaultProject,
+                                     const QStringList &chroots,
+                                     const QString &maintainerName,
+                                     const QString &maintainerEmail);
+    Q_INVOKABLE void clearCoprAccount(bool alsoRemoveCoprConfig = false);
+    Q_INVOKABLE void openFedoraAccountRegistration();
+    Q_INVOKABLE void openCoprApiTokenPage();
+    Q_INVOKABLE void testCoprConnection();
+    Q_INVOKABLE void createCoprProject(const QString &projectName,
+                                       const QStringList &chroots,
+                                       const QString &description = {});
+    Q_INVOKABLE QVariantMap exportCoprCredentials(const QString &filePathOrUrl = {});
+    Q_INVOKABLE QVariantMap importCoprCredentials(const QString &filePathOrUrl);
+    Q_INVOKABLE void publishAppToCopr(const QString &id,
+                                      const QString &projectName,
+                                      const QStringList &chroots,
+                                      const QString &description = {});
+    Q_INVOKABLE void publishLocalFileToCopr(const QString &filePathOrUrl,
+                                            const QString &projectName,
+                                            const QStringList &chroots,
+                                            const QString &description = {});
 
     Q_INVOKABLE void setSourceFilter(const QString &source);
+    Q_INVOKABLE void setCategoryFilter(const QString &category);
     Q_INVOKABLE void toggleSearchSource(const QString &source);
     Q_INVOKABLE bool isSourceEnabled(const QString &source) const;
     Q_INVOKABLE void search(const QString &query, const QString &source = {});
@@ -208,33 +230,13 @@ public:
     Q_INVOKABLE bool removeSingleMenuEntry(const QString &desktopPath);
     Q_INVOKABLE int removeAllDuplicateMenuEntries();
     Q_INVOKABLE int removeDuplicateMenuEntriesForApp(const QString &id);
-    Q_INVOKABLE bool toggleWaylandFlags(const QString &id, bool enabled);
-    Q_INVOKABLE QString readAppPkgbuild(const QString &id) const;
-    Q_INVOKABLE bool saveAppPkgbuild(const QString &id, const QString &contents);
     Q_INVOKABLE QVariantMap lintAppPackage(const QString &id);
-    Q_INVOKABLE QString previewPkgbuildForItem(const QVariantMap &item,
-                                               const QString &installMode,
-                                               const QString &menuCategory) const;
     Q_INVOKABLE void rollbackApp(const QString &id);
     Q_INVOKABLE QVariantMap inspectDroppedFile(const QString &filePathOrUrl);
     Q_INVOKABLE void refreshMaintenanceInfo();
     Q_INVOKABLE void removeOrphanPackages();
     Q_INVOKABLE void cleanPackageCaches();
     Q_INVOKABLE void createSystemSnapshot(const QString &description = {});
-    Q_INVOKABLE QVariantMap exportToAurPackage(const QString &id, const QString &overrideDownloadUrl = {});
-    Q_INVOKABLE void publishAppToAur(const QString &id,
-                                     const QString &upstreamDownloadUrl = {},
-                                     const QString &commitMessage = {});
-    Q_INVOKABLE void convertInstalledToPacman(const QString &id);
-    Q_INVOKABLE void saveAurAccount(const QString &username, const QString &maintainerName, const QString &email);
-    Q_INVOKABLE QVariantMap autoSetupAurAccount(const QString &username,
-                                                const QString &maintainerName,
-                                                const QString &email,
-                                                bool openRegisterPage = true);
-    Q_INVOKABLE void copyAurPublicKey();
-    Q_INVOKABLE void testAurConnection();
-    Q_INVOKABLE QVariantMap exportAurCredentials(const QString &filePathOrUrl);
-    Q_INVOKABLE QVariantMap importAurCredentials(const QString &filePathOrUrl);
 
     Q_INVOKABLE void submitAuthPassword(const QString &password);
     Q_INVOKABLE void cancelAuthPrompt();
@@ -251,7 +253,7 @@ public:
     Q_INVOKABLE void refreshInstalled();
     Q_INVOKABLE void refreshDownloads();
     Q_INVOKABLE void setDownloadsDir(const QString &dirPathOrUrl);
-    Q_INVOKABLE void installLocalFile(const QString &filePathOrUrl);
+    Q_INVOKABLE void installLocalFile(const QString &filePathOrUrl, const QString &installMode = {});
     Q_INVOKABLE void inspectLocalPackage(const QString &filePath);
     Q_INVOKABLE void downloadAndInstallLatestForLocal(const QString &installMode = {},
                                                       bool addToMenu = true,
@@ -291,6 +293,7 @@ signals:
     void downloadsChanged();
     void downloadsDirChanged();
     void sourceFilterChanged();
+    void categoryFilterChanged();
     void enabledSourcesChanged();
     void searchQueryChanged();
     void searchingChanged();
@@ -301,10 +304,10 @@ signals:
     void toastChanged();
     void activityLogChanged();
     void authPromptChanged();
-    void aurOptionsChanged();
+    void optionsChanged();
+    void coprAccountChanged();
     void inspectedLocalInfoChanged();
     void previousVersionPromptChanged();
-    void aurAccountChanged();
     void duplicateMenuEntriesChanged();
     void maintenanceInfoChanged();
     void repositoriesChanged();
@@ -332,14 +335,12 @@ private:
         QString url;
         QString downloadUrl;
         QString githubRepo;
-        QString aurPkgbase;
         QString coprProject;
         QString updateFeedUrl;
         QString updateSourceLabel;
         QString version;
         QString localPath;
         QString origLocalPath;
-        QString pkgbuildPath;
         QString specPath;
         QString previousPkgPath;
         QString previousVersion;
@@ -355,15 +356,22 @@ private:
         QString newAppName;
         QString newDesktopPath;
         QStringList manifestAppIds;
-        QStringList untrackedPacmanPkgs;
+        QStringList untrackedRpmPkgs;
         QStringList staleDesktopPaths;
         QStringList downloadFilePaths;
         QString title;
         QString body;
         bool empty() const {
-            return manifestAppIds.isEmpty() && untrackedPacmanPkgs.isEmpty() &&
+            return manifestAppIds.isEmpty() && untrackedRpmPkgs.isEmpty() &&
                    staleDesktopPaths.isEmpty() && downloadFilePaths.isEmpty();
         }
+    };
+
+    struct MenuStatusSnapshot {
+        QString appId;
+        QString desktopPath;
+        QString menuCategory;
+        bool inMenu = false;
     };
 
     void setError(const QString &message);
@@ -372,7 +380,7 @@ private:
                    const QString &desktopTitle = {});
     void appendLog(const QString &text);
     void setBusy(bool busy, const QString &action = {}, double progress = -1.0, const QString &detail = {});
-    void consumeProcessOutput(const QString &chunk, bool isAur);
+    void consumeProcessOutput(const QString &chunk, bool isBuild);
     QString settingsFilePath() const;
     void loadSettings();
     void saveSettings() const;
@@ -384,9 +392,13 @@ private:
                               const QSet<QString> &userInstalled,
                               const QHash<QString, FlatpakInstalledEntry> &flatpaks,
                               bool hasRpm,
-                              bool hasFlatpak);
+                              bool hasFlatpak,
+                              const QVector<MenuStatusSnapshot> &menuStatuses,
+                              const QVariantList &duplicateEntries);
     void refreshMenuStatuses();
     void rebuildSearchResults();
+    void applyCategoryFilterToSearchCache();
+    void autoScanWebpagesForDownloads(int generation, const QStringList &urls, int maxDepth);
     void finishSearchLeg(int generation);
     void finishUpdateLeg();
 
@@ -395,8 +407,6 @@ private:
                                const std::function<void(bool found)> &onDone);
     void checkGithubReleaseForApp(const QString &appId, const QString &repo, const QString &preferKind,
                                   const std::function<void(bool found)> &onDone);
-    void checkAurForLocalApp(const QString &appId, const QString &pkgbase,
-                             const std::function<void(bool found)> &onDone);
     void checkWebpageForApp(const QString &appId, const QString &pageUrl, const QString &preferKind,
                             const std::function<void(bool found)> &onDone);
     void autoDiscoverOnlineSourceForApp(const QString &appId, const std::function<void()> &onDone);
@@ -409,7 +419,7 @@ private:
     void startNextOperation();
     bool hasPasswordlessSudo() const;
     void executeOperation(const PendingOp &op);
-    void executePacmanOrYay(const PendingOp &op);
+    void executeDnfOperation(const PendingOp &op);
     void executeFlatpakOperation(const PendingOp &op);
     void executeGithubInstallOrUpdate(const PendingOp &op);
     void executeDownloadAndInstall(const PendingOp &op, const QString &url, const QString &suggestedName,
@@ -420,11 +430,7 @@ private:
     void executeLocalArchiveInstall(const PendingOp &op);
     void executeLocalDebInstall(const PendingOp &op);
     void executeLocalRpmInstall(const PendingOp &op);
-    void executeBuildArchPkgAndInstall(const PendingOp &op, const QString &sourcePath,
-                                       const QString &pkgbuildText, const QString &pkgName,
-                                       const QString &displayName, const QString &version,
-                                       const QString &summary, const QString &homepage,
-                                       const QString &githubRepo, const QString &updateFeedUrl);
+    void executeLocalFlatpakInstall(const PendingOp &op);
     void executeBuildRpmAndInstall(const PendingOp &op, const QString &sourcePath,
                                    const QString &specText, const QString &pkgName,
                                    const QString &displayName, const QString &version,
@@ -441,11 +447,25 @@ private:
     bool isPathOwnedByAnotherApp(const QString &excludeId, const QString &path, bool desktopPath) const;
     void completeCurrentOperation(bool ok, const QString &summary = {});
 
+    void ensureCoprProjectAndUploadSrpm(const QString &srpmPath,
+                                        const QString &projectName,
+                                        const QStringList &chroots,
+                                        const QString &description,
+                                        const QString &publishedAppId,
+                                        const QString &publishedVer,
+                                        const QString &pkgLabel);
+    void uploadSrpmToCopr(const QString &srpmPath,
+                          const QString &projectName,
+                          const QString &publishedAppId,
+                          const QString &publishedVer,
+                          const QString &pkgLabel);
+
     Manifest m_manifest;
     QNetworkAccessManager m_network;
     AskpassServer m_askpass;
 
     QString m_sourceFilter = QStringLiteral("all");
+    QString m_categoryFilter = QStringLiteral("all");
     QStringList m_enabledSources = {"downloads", "repo", "copr", "flatpak", "github", "web"};
     QString m_searchQuery;
     bool m_searching = false;
@@ -453,7 +473,6 @@ private:
     int m_pendingSearchLegs = 0;
     QVector<SearchResult> m_downloadSearchResults;
     QVector<SearchResult> m_repoResults;
-    QVector<SearchResult> m_aurResults;
     QVector<SearchResult> m_coprResults;
     QVector<SearchResult> m_flatpakResults;
     QVector<SearchResult> m_githubResults;
@@ -500,13 +519,21 @@ private:
     QFileSystemWatcher m_downloadsWatcher;
     QVariantList m_downloadPackages;
 
+    struct CachedLocalInspection {
+        qint64 sizeBytes = -1;
+        qint64 lastModifiedMs = -1;
+        QVariantMap info;
+        QString homepageUrl;
+        QString githubRepo;
+        QString updateFeedUrl;
+        bool onlineChecked = false;
+    };
+    QHash<QString, CachedLocalInspection> m_inspectCache;
+
     QVariantMap m_inspectedLocalInfo;
     bool m_inspectingLocal = false;
     int m_inspectGeneration = 0;
     PreviousVersionPlan m_previousVersionPlan;
-    AurAccountProfile m_aurProfile;
-    bool m_aurTestingConnection = false;
-    QString m_aurTestStatus;
     QVariantList m_duplicateMenuEntries;
     QVariantMap m_maintenanceInfo;
     QVariantList m_repositories;
@@ -516,11 +543,6 @@ private:
     QString m_firmwareError;
     QVariantList m_downgradeCandidates;
 
-    bool m_aurCleanBuild = false;
-    bool m_aurSkipDiff = true;
-    bool m_aurSkipEdit = true;
-    bool m_aurSkipUpgradeMenu = true;
-    bool m_aurKeepMakeDeps = true;
     bool m_plainTextLog = true;
     bool m_autoCheckUpdates = true;
     bool m_desktopNotifications = true;
@@ -529,18 +551,30 @@ private:
     bool m_skipAppImageUpdates = false;
     bool m_dnfBestAvailable = true;
     bool m_dnfSkipBroken = false;
+    bool m_developerMode = false;
     bool m_explicitOnlyFilter = false;
+
+    CoprProfile m_coprProfile;
+    bool m_coprTestingConnection = false;
+    QString m_coprTestStatus;
 
     bool m_asyncQueries = false;
     bool m_cachedFlatpakAvailable = false;
     bool m_cachedFwupdAvailable = false;
+    bool m_cachedHasDnf = false;
+    bool m_cachedHasBsdtar = false;
+    bool m_cachedHasRpmbuild = false;
     QString m_cachedFedoraVersion;
     mutable QVariantList m_installedAppsCache;
     mutable bool m_installedAppsCacheDirty = true;
     QVariantList m_searchResultsCache;
+    QVariantList m_searchCategories;
     QTimer m_downloadsDebounce;
 
     bool m_reconciling = false;
+    bool m_refreshingDownloads = false;
+    bool m_downloadsRefreshPending = false;
+    bool m_scanningDuplicateMenus = false;
     bool m_loadingRepos = false;
     bool m_loadingHistory = false;
     bool m_loadingConfigDiffs = false;

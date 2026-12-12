@@ -7,13 +7,13 @@
 #include <QVector>
 
 struct SearchResult {
-    QString id;              // "repo:<pkg>", "aur:<pkg>", "flatpak:<id>", "github:<owner/repo>", "web:<url>", "local:<slug>"
+    QString id;              // "repo:<pkg>", "copr:<proj>:<pkg>", "flatpak:<id>", "github:<owner/repo>", "web:<url>", "local:<slug>"
     QString name;
     QString displayName;
-    QString source;          // "repo", "aur", "flatpak", "github", "web", "local"
-    QString kind;            // "repo", "aur", "flatpak", "appimage", "archive", "deb", "pkg", "flatpakref", "script", "webpage"
-    QString repository;      // "extra", "omarchy", "aur", "flathub", "owner/repo", etc.
-    QString packageId;       // pacman pkgname, Flatpak appId, or slug
+    QString source;          // "repo", "copr", "flatpak", "github", "web", "local"
+    QString kind;            // "repo", "copr", "flatpak", "appimage", "archive", "deb", "rpm", "flatpakbundle", "flatpakref", "script", "webpage"
+    QString repository;      // "fedora", "updates", "rpmfusion-free", "copr", "flathub", "owner/repo", etc.
+    QString packageId;       // RPM pkgname, Flatpak appId, or slug
     QString version;
     QString description;
     QString url;             // Homepage or webpage URL
@@ -30,6 +30,9 @@ struct SearchResult {
     bool installable = true;
     QString unavailableReason;
     int installScore = 0;
+    QString category;        // "downloads", "native", "flatpak", "portable", "websites", "unavailable"
+    QString categoryLabel;
+    bool bestMatch = false;
 
     QVariantMap toVariantMap() const;
 };
@@ -40,7 +43,7 @@ struct GithubReleaseInfo {
     QString releaseName;
     QString htmlUrl;
     QString assetName;
-    QString assetKind;       // "appimage", "pkg", "deb", "archive", "flatpakref"
+    QString assetKind;       // "appimage", "pkg", "deb", "archive", "flatpakbundle", "flatpakref"
     QString downloadUrl;
     qint64 assetSize = 0;
     QString error;
@@ -64,7 +67,6 @@ struct ManualOnlineSource {
     bool valid = false;
     bool cleared = false;
     QString githubRepo;
-    QString aurPkgbase;
     QString updateFeedUrl;
     QString sourceLabel;
     QString error;
@@ -78,9 +80,9 @@ struct OperationProgressUpdate {
 
 struct LocalPackageInfo {
     bool valid = false;
-    QString kind;        // "appimage", "pkg", "deb", "archive", "flatpakref", "script"
+    QString kind;        // "appimage", "rpm", "deb", "archive", "flatpakbundle", "flatpakref", "script"
     QString id;          // "local:<slug>", "repo:<pkgname>", "deb:<slug>", "archive:<slug>", "flatpak:<slug>", "script:<slug>"
-    QString name;        // slug or Arch pkgname
+    QString name;        // slug or RPM pkgname
     QString displayName; // friendly display name
     QString version;     // parsed version if present
     QString filePath;    // absolute path
@@ -162,10 +164,7 @@ QVector<DowngradeCandidate> parseDowngradeCandidates(const QString &output, cons
 QVector<FirmwareDevice> parseFwupdDevicesJson(const QByteArray &json, QString *error = nullptr);
 QVector<FirmwareDevice> parseFwupdUpdatesJson(const QByteArray &json, QString *error = nullptr);
 
-// Legacy Arch parsers retained for cross-distro compatibility & tests
-QVector<SearchResult> parsePacmanSearch(const QString &output);
-QVector<SearchResult> parseAurSearchJson(const QByteArray &json, QString *error = nullptr);
-QHash<QString, QString> parseAurInfoVersions(const QByteArray &json, QString *error = nullptr);
+// Flatpak & Flathub parsers
 QVector<SearchResult> parseFlathubSearchJson(const QByteArray &json, const QString &arch = {}, QString *error = nullptr);
 QVector<SearchResult> parseFlatpakSearchOutput(const QString &output);
 QVector<FlatpakInstalledEntry> parseFlatpakListOutput(const QString &output);
@@ -183,6 +182,8 @@ QVector<SearchResult> parseGithubReleaseAssets(const QByteArray &json,
 
 QVector<SearchResult> parseDuckDuckGoHtml(const QString &html, const QString &arch = {}, int limit = 10);
 QVector<SearchResult> parseWebpageLinuxDownloads(const QString &html, const QString &baseUrl, const QString &arch = {}, int limit = 20);
+QStringList extractSubpageDownloadLinks(const QString &html, const QString &baseUrl, int limit = 3);
+QString parseDirectWebUrl(const QString &input);
 
 ElectronManifestInfo parseElectronUpdateManifest(const QString &text,
                                                  const QString &baseUrl,
@@ -190,10 +191,7 @@ ElectronManifestInfo parseElectronUpdateManifest(const QString &text,
                                                  const QString &preferKind = {});
 ManualOnlineSource parseManualOnlineSource(const QString &rawInput);
 
-QHash<QString, QString> parseCheckupdatesOutput(const QString &output);
-QHash<QString, QString> parsePacmanInstalled(const QString &output);
-
-// Compares two version strings (RPM EVR, Arch versions, or GitHub semver tags).
+// Compares two version strings (RPM EVR or GitHub semver tags).
 // Returns -1 if a < b, 0 if equal, 1 if a > b.
 int compareVersions(const QString &a, const QString &b);
 
@@ -213,14 +211,22 @@ QString desktopFileContents(const QString &slug,
                             const QString &mimeType = {},
                             const QString &extraExecFlags = {});
 
-// Parses a single line of dnf / rpmbuild / flatpak / fwupdmgr / pacman output into progress (0..1) and step detail.
+// Parses a single line of dnf / rpmbuild / flatpak / fwupdmgr output into progress (0..1) and step detail.
 OperationProgressUpdate parseOperationProgress(const QString &rawLine, bool isBuild, double currentProgress = -1.0);
 
-// Formats a byte count into a human-readable Shelly-style auto-scaled binary string (B, KiB, MiB, GiB, TiB).
+// Formats a byte count into a human-readable auto-scaled binary string (B, KiB, MiB, GiB, TiB).
 QString formatByteSize(qint64 bytes, bool showSign = false);
 
-// Recognizes local installable files (.rpm, .AppImage, .deb, .pkg.tar.*, Linux archives, .flatpakref, shell scripts).
+// Recognizes local installable files (.rpm, .AppImage, .deb, Linux archives, .flatpak, .flatpakref, shell scripts).
 LocalPackageInfo parseLocalPackageFile(const QString &filePath);
+
+// Classifies a search result into a Discover UI category ("downloads", "native", "flatpak", "portable", "websites", "unavailable").
+QString classifySearchCategory(const SearchResult &item);
+QString searchCategoryLabel(const QString &category);
+int searchCategoryOrder(const QString &category);
+
+// Filters out unrelated / noisy results (e.g. fuzzy Flathub mismatches, tutorial blogs, -devel packages, companion helper repos).
+bool isSearchResultRelevant(const SearchResult &item, const QString &query);
 
 // Evaluates whether a search result can install cleanly on Fedora and computes a best-first priority score.
 void evaluateAndRankSearchResult(SearchResult &item,

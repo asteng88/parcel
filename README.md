@@ -1,12 +1,30 @@
 # Parcel for Fedora
 
 <p align="center">
-  <img src="pkgbuild/icons/parcel-128.png" alt="Parcel 3D icon" width="96" height="96" />
+  <img src="rpm/icons/parcel-128.png" alt="Parcel 3D icon" width="96" height="96" />
 </p>
 
-Parcel for Fedora is a native C++ / Qt Quick desktop software manager and power-user CLI for **Fedora Linux** (DNF5 & DNF4, RPM, RPM Fusion, Fedora COPR, Flathub/Flatpak, GitHub Releases, the web, and `~/Downloads`), upgraded with a **Shelly-inspired** system maintenance, rollback, downgrade, firmware, and theming toolkit.
+Parcel for Fedora is a native C++ / Qt Quick desktop software manager and power-user CLI for **Fedora Linux** (DNF5 & DNF4, RPM, RPM Fusion, Fedora COPR, Flathub/Flatpak, GitHub Releases, the web, and `~/Downloads`), styled with the **ModernRust** Windows 11 Fluent Design system and upgraded with a comprehensive Fedora system maintenance, rollback, downgrade, and firmware toolkit.
 
-Every app installed or discovered through Parcel is tracked in `~/.local/share/parcel/installed.json`, with automatic app launcher integration, duplicate-entry prevention & cleanup, per-app Wayland & launch-environment editing, selective batch updates, version locking, 1-click rollback, and clean uninstalls.
+<p align="center">
+  <img src="screenshot.png" alt="Parcel for Fedora — Installed Apps (ModernRust Fluent Dark)" width="100%" />
+</p>
+
+Every app installed or discovered through Parcel is tracked in `~/.local/share/parcel/installed.json`, with automatic app launcher integration, duplicate-entry prevention & cleanup, per-app launch-environment editing, non-blocking background update checks, selective batch updates, version locking, 1-click rollback, and clean uninstalls.
+
+## Screenshots
+
+| Fluent Light Mode | Discover & Search |
+| --- | --- |
+| ![Parcel Fluent Light Mode](screenshots/installed-light.png) | ![Parcel Discover & Search](screenshots/discover.png) |
+
+| Downloads & RPM Converter | Repositories, COPR & Utilities |
+| --- | --- |
+| ![Parcel Downloads Inspector](screenshots/downloads.png) | ![Parcel Utilities & Repositories](screenshots/utilities.png) |
+
+| Settings & ModernRust Themes | Developer Mode (Fedora COPR Publishing) |
+| --- | --- |
+| ![Parcel Settings & Themes](screenshots/options.png) | ![Parcel Developer Mode](screenshots/developer-mode.png) |
 
 ## What's New in Parcel for Fedora (v0.3.0)
 
@@ -29,10 +47,11 @@ Every app installed or discovered through Parcel is tracked in `~/.local/share/p
    - **Multi-version DNF Downgrade** dialog listing older versions available in enabled Fedora repositories.
    - **DNF Versionlock** toggle to pin any RPM package (`LOCKED` badge) so upgrades won't overwrite it.
 4. **Cross-Distro → Native `.rpm` Converter**:
-   - Convert **`.AppImage`**, **Debian/Ubuntu `.deb`**, and **Linux archives (`.tar.*`, `.zip`)** into native Fedora `.rpm` packages via editable `.spec` + `rpmbuild -bb`, with automatic ELF dependency detection (`readelf` + `rpm -qf` on `/usr/lib64`), built-in + `rpmlint` linting, and 1-click rollback.
-5. **Theme Engine, Launch Options & Expanded CLI**:
-   - **Freedesktop Portal (`org.freedesktop.portal.Settings`)** automatic dark/light detection + 6 curated palettes (*Fedora Dark*, *Fedora Light*, *Tokyo Night*, *Catppuccin Mocha*, *Nord*, *Dracula*) and live corner radius picker.
-   - Per-app **Launch Environment Variables & Extra Arguments** editor (e.g., `MOZ_ENABLE_WAYLAND=1`, `--ozone-platform-hint=auto`) and **Explicit Only** installed filter.
+   - Convert **`.AppImage`**, **Debian/Ubuntu `.deb`**, **Flatpak `.flatpak` / `.flatpakref`**, and **Linux archives (`.tar.*`, `.zip`)** into native Fedora `.rpm` packages via editable `.spec` + `rpmbuild -bb`, with automatic ELF dependency detection (`readelf` + `rpm -qf` on `/usr/lib64`), built-in + `rpmlint` linting, and 1-click rollback.
+5. **ModernRust Fluent UI, Settings & Developer Mode (Fedora COPR Publishing)**:
+   - **ModernRust Fluent Design system**: Pill-segmented navigation, Fluent switches, semantic cards, dual-tone SVG icons, a 1-click **Light / Dark Mode** toggle (`T`), **Freedesktop Portal** detection, **8 curated presets** (*Fluent Light*, *Fluent Dark*, *Cosmo*, *Darkly*, *Cyborg*, *Minty*, *Dracula*, *Obsidian Paper*), and live corner radius picker.
+   - **Developer Mode (off by default, remembered across restarts)**: Toggleable in **Settings** (`O` / `Ctrl+,`). Lets developers register a Fedora Account / COPR API token, save credentials securely (`0600` in `~/.config/copr` + Parcel profile with backup/import), register new Fedora COPR RPM repositories, and package & publish `.src.rpm`, `.spec`, `.AppImage`, `.deb`, or Linux archives to Fedora COPR so other Fedora users can install them via `dnf copr enable`.
+   - Per-app **Launch Environment Variables & Extra Arguments** editor (e.g., `QT_SCALE_FACTOR=1.25`, `--disable-gpu`) and **Explicit Only** installed filter.
 
 ## Keyboard Shortcuts
 
@@ -46,6 +65,7 @@ Every app installed or discovered through Parcel is tracked in `~/.local/share/p
 | `D` | Discover existing AppImages, local installs & Flatpaks |
 | `X` | Uninstall selected app |
 | `J` / `K` | Move selection down / up |
+| `T` | Toggle Light / Dark mode |
 | `L` | Toggle the Activity Log drawer |
 | `O` or `Ctrl+,` | Toggle Theme, DNF & Parcel Options |
 | `?` | Toggle keyboard shortcuts overlay |
@@ -72,6 +92,7 @@ parcel config-diffs --json
 parcel firmware list --json
 parcel cleanup orphans
 parcel install ~/Downloads/my-app.rpm
+parcel install ~/Downloads/my-app.flatpak --convert-rpm
 ```
 
 ## Build, Test, and Install on Fedora
@@ -84,7 +105,7 @@ parcel install ~/Downloads/my-app.rpm
 ### Manual build, test, and RPM packaging
 ```sh
 sudo dnf install -y gcc-c++ make qt6-qtbase-devel qt6-qtdeclarative-devel \
-    qt6-qtwayland rpm-build rpmlint desktop-file-utils libarchive binutils
+    qt6-qtsvg rpm-build rpmlint desktop-file-utils libarchive binutils
 
 ./bin/build
 ./bin/test

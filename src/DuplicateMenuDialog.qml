@@ -1,66 +1,61 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.Material
 import QtQuick.Layouts
+import "modernrust"
 
 Dialog {
     id: dialog
     modal: true
     dim: true
-    width: Math.min(parent ? parent.width - 48 : 580, 580)
+    padding: 0
+    width: Math.min(parent ? parent.width - 48 : 600, 600)
     closePolicy: Popup.CloseOnEscape
-    Material.roundedScale: theme.radius
 
     onOpened: backend.scanDuplicateMenuEntries()
 
-    background: Rectangle {
-        radius: theme.radius
-        color: "#16161c"
-        border.color: "#2e2e3b"
-        border.width: 1
+    background: Rectangle { color: "transparent"; radius: theme.radiusLg }
+
+    Overlay.modal: Rectangle {
+        color: theme.scrim
     }
 
-    contentItem: ColumnLayout {
-        spacing: 12
+    contentItem: PromptCard {
+        title: qsTr("Duplicate & Broken Launcher Entries")
+        subtitle: qsTr("Extra or stale .desktop entries in ~/.local/share/applications that cause duplicate icons in your app launcher.")
+        iconName: "layers"
+        role: backend.duplicateMenuCount > 0 ? "warning" : "success"
+        onCloseRequested: dialog.close()
 
-        RowLayout {
-            Layout.fillWidth: true
-            ColumnLayout {
-                Layout.fillWidth: true
-                spacing: 3
-                Label {
-                    text: qsTr("Duplicate & Broken Launcher Entries")
-                    color: "#f4f4f8"
-                    font.pixelSize: 16
-                    font.weight: Font.DemiBold
-                }
-                Label {
-                    Layout.fillWidth: true
-                    text: qsTr("Extra or stale .desktop entries in ~/.local/share/applications that cause duplicate icons in your app launcher.")
-                    color: "#9898ac"
-                    font.pixelSize: 12
-                    wrapMode: Text.Wrap
-                }
-            }
-        }
-
-        Label {
+        SectionCard {
             visible: backend.duplicateMenuCount === 0
             Layout.fillWidth: true
-            Layout.topMargin: 8
-            Layout.bottomMargin: 8
-            horizontalAlignment: Text.AlignHCenter
-            text: qsTr("Your app launcher is clean — no duplicate or broken entries found.")
-            color: "#8ce09b"
-            font.pixelSize: 13
-            font.weight: Font.Medium
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
+
+                ModernIcon {
+                    name: "circle_check"
+                    size: 18
+                    color: theme.success
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Your app launcher is clean — no duplicate or broken entries found.")
+                    color: theme.success
+                    font.pixelSize: 13
+                    font.weight: Font.Medium
+                    wrapMode: Text.WordWrap
+                }
+            }
         }
 
         ListView {
             id: dupList
             visible: backend.duplicateMenuCount > 0
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(300, Math.max(90, contentHeight))
+            Layout.preferredHeight: Math.min(320, Math.max(96, contentHeight))
             clip: true
             spacing: 8
             model: backend.duplicateMenuEntries
@@ -69,16 +64,16 @@ Dialog {
             delegate: Rectangle {
                 required property var modelData
                 width: dupList.width
-                implicitHeight: rowCol.implicitHeight + 16
-                radius: Math.min(6, theme.radius)
-                color: "#1c1c24"
-                border.color: modelData.broken ? "#552c34" : "#2f2f3d"
+                implicitHeight: rowCol.implicitHeight + 20
+                radius: theme.radiusMd
+                color: theme.card
+                border.color: modelData.broken ? theme.dangerBorder : theme.border
                 border.width: 1
 
                 RowLayout {
                     id: rowCol
                     anchors.fill: parent
-                    anchors.margins: 8
+                    anchors.margins: 10
                     spacing: 10
 
                     ColumnLayout {
@@ -90,70 +85,44 @@ Dialog {
                             spacing: 6
                             Label {
                                 text: modelData.name || modelData.fileName
-                                color: "#f0f0f8"
+                                color: theme.text
                                 font.pixelSize: 13
                                 font.weight: Font.DemiBold
                                 elide: Text.ElideRight
                             }
-                            Rectangle {
-                                implicitWidth: tagLbl.implicitWidth + 10
-                                implicitHeight: 18
-                                radius: Math.min(4, theme.radius)
-                                color: modelData.broken ? "#361c22" : "#2a2518"
-                                Label {
-                                    id: tagLbl
-                                    anchors.centerIn: parent
-                                    text: modelData.broken ? qsTr("Broken") : qsTr("Duplicate")
-                                    color: modelData.broken ? "#f29ba7" : "#e6c878"
-                                    font.pixelSize: 10
-                                    font.weight: Font.Bold
-                                }
+                            ModernBadge {
+                                text: modelData.broken ? qsTr("Broken") : qsTr("Duplicate")
+                                role: modelData.broken ? "danger" : "warning"
+                                compact: true
                             }
                         }
 
                         Label {
                             Layout.fillWidth: true
                             text: modelData.fileName + "  ·  " + (modelData.reason || "")
-                            color: "#a8aab8"
+                            color: theme.textMuted
                             font.pixelSize: 11
-                            wrapMode: Text.Wrap
+                            wrapMode: Text.WordWrap
                         }
 
                         Label {
                             Layout.fillWidth: true
                             visible: Boolean(modelData.exec)
                             text: "Exec=" + (modelData.exec || "")
-                            color: "#76788c"
+                            color: theme.textFaint
                             font.family: "monospace"
                             font.pixelSize: 10
                             elide: Text.ElideMiddle
                         }
                     }
 
-                    Rectangle {
-                        implicitWidth: rmBtnLbl.implicitWidth + 16
-                        implicitHeight: 30
-                        radius: theme.radius
-                        color: rmBtnMouse.containsMouse ? "#5c222b" : "#30191e"
-                        border.color: rmBtnMouse.containsMouse ? "#a63d4d" : "#4a242b"
-                        border.width: 1
-
-                        Label {
-                            id: rmBtnLbl
-                            anchors.centerIn: parent
-                            text: qsTr("Remove")
-                            color: "#ffacb7"
-                            font.pixelSize: 11
-                            font.weight: Font.Medium
-                        }
-
-                        MouseArea {
-                            id: rmBtnMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: backend.removeSingleMenuEntry(modelData.path)
-                        }
+                    ModernButton {
+                        text: qsTr("Remove")
+                        variant: "outline"
+                        role: "danger"
+                        iconName: "trash"
+                        compact: true
+                        onClicked: backend.removeSingleMenuEntry(modelData.path)
                     }
                 }
             }
@@ -164,81 +133,28 @@ Dialog {
             Layout.topMargin: 4
             spacing: 8
 
-            Rectangle {
-                implicitWidth: rescanLbl.implicitWidth + 16
-                implicitHeight: 34
-                radius: theme.radius
-                color: rescanMouse.containsMouse ? "#262632" : "#1d1d26"
-                border.color: "#323242"
-                border.width: 1
-
-                Label {
-                    id: rescanLbl
-                    anchors.centerIn: parent
-                    text: qsTr("Rescan")
-                    color: "#c8c8d8"
-                    font.pixelSize: 12
-                }
-
-                MouseArea {
-                    id: rescanMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: backend.scanDuplicateMenuEntries()
-                }
+            ModernButton {
+                text: qsTr("Rescan")
+                variant: "outline"
+                iconName: "refresh"
+                onClicked: backend.scanDuplicateMenuEntries()
             }
 
             Item { Layout.fillWidth: true }
 
-            Rectangle {
+            ModernButton {
                 visible: backend.duplicateMenuCount > 0
-                implicitWidth: rmAllLbl.implicitWidth + 20
-                implicitHeight: 34
-                radius: theme.radius
-                color: rmAllMouse.containsMouse ? "#9e2e3e" : "#7d2431"
-
-                Label {
-                    id: rmAllLbl
-                    anchors.centerIn: parent
-                    text: qsTr("Remove All (%1)").arg(backend.duplicateMenuCount)
-                    color: "#fff0f2"
-                    font.pixelSize: 12
-                    font.weight: Font.DemiBold
-                }
-
-                MouseArea {
-                    id: rmAllMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: backend.removeAllDuplicateMenuEntries()
-                }
+                text: qsTr("Remove All (%1)").arg(backend.duplicateMenuCount)
+                variant: "filled"
+                role: "danger"
+                iconName: "trash"
+                onClicked: backend.removeAllDuplicateMenuEntries()
             }
 
-            Rectangle {
-                implicitWidth: closeLbl.implicitWidth + 24
-                implicitHeight: 34
-                radius: theme.radius
-                color: closeMouse.containsMouse ? "#262632" : "#1e1e27"
-                border.color: "#30303e"
-                border.width: 1
-
-                Label {
-                    id: closeLbl
-                    anchors.centerIn: parent
-                    text: qsTr("Close")
-                    color: "#d4d4e2"
-                    font.pixelSize: 12
-                }
-
-                MouseArea {
-                    id: closeMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: dialog.close()
-                }
+            ModernButton {
+                text: qsTr("Close")
+                variant: "outline"
+                onClicked: dialog.close()
             }
         }
     }

@@ -85,14 +85,26 @@ QVariantMap RpmMetadata::toVariantMap() const {
     };
 }
 
-QVariantMap AurExportResult::toVariantMap() const {
+QVariantMap FlatpakMetadata::toVariantMap() const {
     return {
-        {"ok", ok},
-        {"exportDir", exportDir},
-        {"pkgbuildPath", pkgbuildPath},
-        {"srcinfoPath", srcinfoPath},
-        {"readmePath", readmePath},
-        {"aurPkgName", aurPkgName},
+        {"valid", valid},
+        {"kind", isRef ? QStringLiteral("flatpakref") : QStringLiteral("flatpakbundle")},
+        {"isRef", isRef},
+        {"isRuntime", isRuntime},
+        {"appId", appId},
+        {"appName", appName},
+        {"slug", slug},
+        {"version", version},
+        {"branch", branch},
+        {"architecture", architecture},
+        {"runtime", runtime},
+        {"command", command},
+        {"summary", summary},
+        {"homepage", homepage},
+        {"homepageUrl", homepage},
+        {"runtimeRepo", runtimeRepo},
+        {"refUrl", refUrl},
+        {"ref", ref},
         {"error", error},
     };
 }
@@ -102,7 +114,7 @@ QVariantMap ElfDependencyReport::toVariantMap() const {
         {"scanned", scanned},
         {"elfFileCount", elfFileCount},
         {"neededSonames", neededSonames},
-        {"archDepends", archDepends},
+        {"rpmDepends", rpmDepends},
         {"missingLibraries", missingLibraries},
     };
 }
@@ -122,7 +134,7 @@ QVariantMap ChecksumResult::toVariantMap() const {
 QVariantMap LintReport::toVariantMap() const {
     return {
         {"ok", ok},
-        {"namcapAvailable", namcapAvailable},
+        {"rpmlintAvailable", rpmlintAvailable},
         {"errors", errors},
         {"warnings", warnings},
         {"info", info},
@@ -353,17 +365,6 @@ QString findArchiverTool() {
     return QStandardPaths::findExecutable("tar");
 }
 
-QByteArray readMemberViaBsdtar(const QString &archivePath, const QString &memberRawPath) {
-    const QString tool = findArchiverTool();
-    if (tool.isEmpty())
-        return {};
-    QProcess proc;
-    proc.start(tool, {"-xOf", archivePath, memberRawPath});
-    if (!proc.waitForFinished(15000) || proc.exitCode() != 0)
-        return {};
-    return proc.readAllStandardOutput();
-}
-
 struct ArMember {
     QString name;
     QByteArray data;
@@ -491,13 +492,217 @@ void copyDirectoryRecursive(const QString &srcDir, const QString &dstDir) {
     }
 }
 
-QString shQuote(const QString &s) {
-    QString copy = s;
-    copy.replace('\'', QStringLiteral("'\\''"));
-    return "'" + copy + "'";
+QString deriveSlugFromAppId(const QString &appId) {
+    const QStringList parts = appId.split('.', Qt::SkipEmptyParts);
+    if (parts.isEmpty())
+        return Parsers::sanitizeSlug(appId);
+    static const QSet<QString> kGenericTail = {
+        "app", "client", "desktop", "linux", "gui", "gtk", "qt", "application"
+    };
+    static const QSet<QString> kGenericOrg = {
+        "org", "com", "io", "net", "dev", "me", "co", "flathub", "github", "gitlab", "freedesktop", "gnome", "kde"
+    };
+    const QString last = parts.last();
+    if (parts.size() >= 2 && kGenericTail.contains(last.toLower()) && !kGenericOrg.contains(parts[parts.size() - 2].toLower()))
+        return Parsers::sanitizeSlug(parts[parts.size() - 2] + "-" + last);
+    return Parsers::sanitizeSlug(last);
+}
+
+QString deriveDisplayNameFromAppId(const QString &appId) {
+    const QStringList parts = appId.split('.', Qt::SkipEmptyParts);
+    if (parts.isEmpty())
+        return appId;
+    static const QSet<QString> kGenericTail = {
+        "app", "client", "desktop", "linux", "gui", "gtk", "qt", "application"
+    };
+    static const QSet<QString> kGenericOrg = {
+        "org", "com", "io", "net", "dev", "me", "co", "flathub", "github", "gitlab", "freedesktop"
+    };
+    QString base = parts.last();
+    if (parts.size() >= 2 && kGenericTail.contains(base.toLower()) && !kGenericOrg.contains(parts[parts.size() - 2].toLower()))
+        base = parts[parts.size() - 2];
+    if (!base.isEmpty() && base[0].isLower())
+        base[0] = base[0].toUpper();
+    return base;
+}
+
+QString stripAppPrefix(QString cmd) {
+    cmd = cmd.trimmed();
+    if (cmd.startsWith("/app/"))
+        cmd = cmd.mid(5);
+    while (cmd.startsWith('/'))
+        cmd.remove(0, 1);
+    return cmd;
 }
 
 } // namespace
+
+FlatpakMetadata inspectFlatpakBundle(const QString &flatpakPath) {
+    FlatpakMetadata meta;
+    meta.isRef = false;
+    const QFileInfo fi(flatpakPath);
+    if (!fi.exists() || !fi.isFile()) {
+        meta.error = QString("File not found: %1").arg(flatpakPath);
+        return meta;
+    }
+
+    QFile f(flatpakPath);
+    if (!f.open(QIODevice::ReadOnly)) {
+        meta.error = QString("Could not open %1: %2").arg(fi.fileName(), f.errorString());
+        return meta;
+    }
+
+    // Read the GVariant bundle header (stored uncompressed before the XZ-compressed OSTree static delta).
+    const QByteArray raw = f.read(256 * 1024);
+    static const QByteArray kFlatpakMagic("flatpak\0", 8);
+    if (raw.size() < 16 || !raw.startsWith(kFlatpakMagic)) {
+        meta.error = QString("Not a valid Flatpak bundle (missing flatpak header): %1").arg(fi.fileName());
+        return meta;
+    }
+
+    static const QByteArray kXzMagic("\xFD" "7zXZ\0", 6);
+    const int xzPos = raw.indexOf(kXzMagic);
+    const QByteArray header = (xzPos > 0) ? raw.left(xzPos) : raw;
+
+    // 1. Parse [Application] or [Runtime] INI metadata block stored inside the header.
+    int iniPos = header.indexOf("[Application]");
+    if (iniPos < 0)
+        iniPos = header.indexOf("[Runtime]");
+    if (iniPos >= 0) {
+        int iniEnd = header.indexOf('\0', iniPos);
+        if (iniEnd < 0)
+            iniEnd = header.size();
+        const QString iniText = QString::fromUtf8(header.mid(iniPos, iniEnd - iniPos));
+        QString section;
+        for (const QString &rawLine : iniText.split('\n')) {
+            const QString line = rawLine.trimmed();
+            if (line.isEmpty() || line.startsWith('#'))
+                continue;
+            if (line.startsWith('[') && line.endsWith(']')) {
+                section = line;
+                if (section == QLatin1String("[Runtime]"))
+                    meta.isRuntime = true;
+                continue;
+            }
+            const int eq = line.indexOf('=');
+            if (eq <= 0)
+                continue;
+            const QString key = line.left(eq).trimmed();
+            const QString val = line.mid(eq + 1).trimmed();
+            if (section == QLatin1String("[Application]") || section == QLatin1String("[Runtime]")) {
+                if (key == "name") meta.appId = val;
+                else if (key == "runtime") meta.runtime = val;
+                else if (key == "command") meta.command = val;
+            }
+        }
+    }
+
+    // 2. Parse OSTree ref string (app/<id>/<arch>/<branch> or runtime/<id>/<arch>/<branch>).
+    const QString headerLatin = QString::fromLatin1(header);
+    static const QRegularExpression refRe(R"((app|runtime)/([A-Za-z0-9_]+(?:\.[A-Za-z0-9_-]+)+)/([A-Za-z0-9_-]+)/([A-Za-z0-9._-]+))");
+    if (const auto m = refRe.match(headerLatin); m.hasMatch()) {
+        meta.ref = m.captured(0);
+        meta.isRuntime = (m.captured(1) == QLatin1String("runtime"));
+        if (meta.appId.isEmpty())
+            meta.appId = m.captured(2);
+        meta.architecture = m.captured(3);
+        meta.branch = m.captured(4);
+    }
+
+    // 3. Parse optional runtime-repo URL.
+    static const QRegularExpression repoUrlRe(R"(https?://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+\.flatpakrepo)");
+    if (const auto m = repoUrlRe.match(headerLatin); m.hasMatch())
+        meta.runtimeRepo = m.captured(0);
+
+    // 4. Fallback to filename parsing if header was minimal.
+    if (meta.appId.isEmpty()) {
+        const auto parsed = Parsers::parseLocalPackageFile(flatpakPath);
+        if (parsed.valid)
+            meta.appId = parsed.name;
+    }
+
+    if (meta.appId.isEmpty()) {
+        meta.error = QString("Could not determine Flatpak application ID in %1").arg(fi.fileName());
+        return meta;
+    }
+
+    meta.slug = deriveSlugFromAppId(meta.appId);
+    meta.appName = deriveDisplayNameFromAppId(meta.appId);
+    meta.version = Parsers::extractVersionFromText(fi.fileName());
+    if (meta.version.isEmpty() && !meta.branch.isEmpty() &&
+        meta.branch != QLatin1String("stable") && meta.branch != QLatin1String("master")) {
+        meta.version = meta.branch;
+    }
+    if (meta.architecture.isEmpty())
+        meta.architecture = Parsers::hostArch();
+    if (meta.branch.isEmpty())
+        meta.branch = QStringLiteral("stable");
+    meta.summary = meta.appName + QStringLiteral(" (Flatpak bundle)");
+    meta.valid = true;
+    return meta;
+}
+
+FlatpakMetadata inspectFlatpakRef(const QString &refPath) {
+    FlatpakMetadata meta;
+    meta.isRef = true;
+    const QFileInfo fi(refPath);
+    if (!fi.exists() || !fi.isFile()) {
+        meta.error = QString("File not found: %1").arg(refPath);
+        return meta;
+    }
+
+    QFile f(refPath);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        meta.error = QString("Could not open %1: %2").arg(fi.fileName(), f.errorString());
+        return meta;
+    }
+
+    const QString text = QString::fromUtf8(f.read(64 * 1024));
+    bool inSection = false;
+    for (const QString &rawLine : text.split('\n')) {
+        const QString line = rawLine.trimmed();
+        if (line.isEmpty() || line.startsWith('#'))
+            continue;
+        if (line.startsWith('[') && line.endsWith(']')) {
+            inSection = (line == QLatin1String("[Flatpak Ref]"));
+            continue;
+        }
+        if (!inSection)
+            continue;
+        const int eq = line.indexOf('=');
+        if (eq <= 0)
+            continue;
+        const QString key = line.left(eq).trimmed();
+        const QString val = line.mid(eq + 1).trimmed();
+        if (key == "Name") meta.appId = val;
+        else if (key == "Title") meta.appName = val;
+        else if (key == "Branch") meta.branch = val;
+        else if (key == "Url") meta.refUrl = val;
+        else if (key == "RuntimeRepo") meta.runtimeRepo = val;
+        else if (key == "Comment") meta.summary = val;
+        else if (key == "Homepage") meta.homepage = val;
+        else if (key == "IsRuntime") meta.isRuntime = (val.compare("true", Qt::CaseInsensitive) == 0);
+    }
+
+    if (meta.appId.isEmpty()) {
+        meta.error = QString("Missing Name= in [Flatpak Ref] section of %1").arg(fi.fileName());
+        return meta;
+    }
+
+    meta.slug = deriveSlugFromAppId(meta.appId);
+    if (meta.appName.isEmpty())
+        meta.appName = deriveDisplayNameFromAppId(meta.appId);
+    if (meta.branch.isEmpty())
+        meta.branch = QStringLiteral("stable");
+    meta.architecture = Parsers::hostArch();
+    meta.ref = QString("%1/%2/%3/%4")
+                   .arg(meta.isRuntime ? QStringLiteral("runtime") : QStringLiteral("app"),
+                        meta.appId, meta.architecture, meta.branch);
+    if (meta.summary.isEmpty())
+        meta.summary = meta.appName + QStringLiteral(" (Flatpak reference)");
+    meta.valid = true;
+    return meta;
+}
 
 QPair<QString, QString> parseAppUpdateYml(const QString &text) {
     QHash<QString, QString> fields;
@@ -700,7 +905,7 @@ ArchiveMetadata inspectArchive(const QString &archivePath) {
     if (auto vm = fileVerRe.match(fi.fileName()); vm.hasMatch())
         meta.version = vm.captured(1);
 
-    // 1. Electron chrome-sandbox & app-update.yml
+    // 1. Electron chrome-sandbox + single-pass metadata extraction (avoids decompressing large tarballs 4-5x!).
     for (const char *cand : {"chrome-sandbox", "bin/chrome-sandbox"}) {
         if (relToRaw.contains(QLatin1String(cand))) {
             meta.hasChromeSandbox = true;
@@ -708,69 +913,92 @@ ArchiveMetadata inspectArchive(const QString &archivePath) {
             break;
         }
     }
+
+    QString updKey;
     for (const char *upd : {"resources/app-update.yml", "app-update.yml"}) {
         const QString key = QLatin1String(upd);
         if (relToRaw.contains(key)) {
-            const QByteArray raw = readMemberViaBsdtar(archivePath, relToRaw.value(key));
-            if (!raw.isEmpty()) {
-                const auto pair = parseAppUpdateYml(QString::fromUtf8(raw));
-                if (!pair.first.isEmpty()) meta.updateFeedUrl = pair.first;
-                if (!pair.second.isEmpty()) meta.githubRepo = pair.second;
-            }
+            updKey = key;
             break;
         }
     }
+    const bool hasProd = relToRaw.contains("resources/app/product.json");
+    const bool hasPkg = relToRaw.contains("resources/app/package.json");
+    const bool hasAsar = relToRaw.contains("resources/app.asar");
 
-    // 2. VS Code / Electron product.json & package.json
-    if (relToRaw.contains("resources/app/product.json")) {
-        const QByteArray raw = readMemberViaBsdtar(archivePath, relToRaw.value("resources/app/product.json"));
-        const QJsonObject prod = QJsonDocument::fromJson(raw).object();
-        if (!prod.isEmpty()) {
-            const QString n = prod.value("nameLong").toString(prod.value("nameShort").toString());
-            if (!n.isEmpty()) meta.appName = n;
-            if (!prod.value("ideVersion").toString().isEmpty())
-                meta.version = prod.value("ideVersion").toString();
-            else if (!prod.value("version").toString().isEmpty())
-                meta.version = prod.value("version").toString();
-            if (!prod.value("urlProtocol").toString().isEmpty())
-                meta.urlScheme = prod.value("urlProtocol").toString();
-            if (!prod.value("applicationName").toString().isEmpty())
-                meta.desktopName = prod.value("applicationName").toString();
-            const auto pair = extractProductJsonUrls(prod);
-            if (!pair.first.isEmpty() && meta.homepageUrl.isEmpty()) meta.homepageUrl = pair.first;
-            if (!pair.second.isEmpty() && meta.updateFeedUrl.isEmpty()) meta.updateFeedUrl = pair.second;
-        }
-    }
-
-    if (relToRaw.contains("resources/app/package.json")) {
-        const QByteArray raw = readMemberViaBsdtar(archivePath, relToRaw.value("resources/app/package.json"));
-        const QJsonObject pkg = QJsonDocument::fromJson(raw).object();
-        if (!pkg.isEmpty()) {
-            if (meta.version.isEmpty() && !pkg.value("version").toString().isEmpty())
-                meta.version = pkg.value("version").toString();
-            if (!pkg.value("description").toString().isEmpty())
-                meta.summary = pkg.value("description").toString();
-            if (!pkg.value("desktopName").toString().isEmpty()) {
-                QString dn = pkg.value("desktopName").toString();
-                if (dn.endsWith(".desktop"))
-                    dn.chop(8);
-                meta.desktopName = dn;
-            }
-            const auto pair = extractPkgJsonUrls(pkg);
-            if (!pair.first.isEmpty() && meta.homepageUrl.isEmpty()) meta.homepageUrl = pair.first;
-            if (!pair.second.isEmpty() && meta.githubRepo.isEmpty()) meta.githubRepo = pair.second;
-        }
-    }
-
-    // 3. Electron resources/app.asar
-    if (relToRaw.contains("resources/app.asar")) {
+    QStringList wantedRaw;
+    if (!updKey.isEmpty()) wantedRaw.append(relToRaw.value(updKey));
+    if (hasProd) wantedRaw.append(relToRaw.value("resources/app/product.json"));
+    if (hasPkg) wantedRaw.append(relToRaw.value("resources/app/package.json"));
+    if (hasAsar) {
         meta.asarRelpath = QStringLiteral("resources/app.asar");
-        QTemporaryDir asarTmp;
-        if (asarTmp.isValid()) {
-            QProcess exProc;
-            exProc.start(tool, {"-xf", archivePath, "-C", asarTmp.path(), relToRaw.value("resources/app.asar")});
-            if (exProc.waitForFinished(20000) && exProc.exitCode() == 0) {
-                const QString extractedAsar = QDir(asarTmp.path()).filePath(stripLeadingDotSlash(relToRaw.value("resources/app.asar")));
+        wantedRaw.append(relToRaw.value("resources/app.asar"));
+    }
+
+    QTemporaryDir metaTmp;
+    if (!wantedRaw.isEmpty() && metaTmp.isValid()) {
+        QProcess exProc;
+        QStringList exArgs = {"-xf", archivePath, "-C", metaTmp.path()};
+        exArgs.append(wantedRaw);
+        exProc.start(tool, exArgs);
+        if (exProc.waitForFinished(25000) && exProc.exitCode() == 0) {
+            auto readExtracted = [&](const QString &rawMember) -> QByteArray {
+                const QString p = QDir(metaTmp.path()).filePath(stripLeadingDotSlash(rawMember));
+                QFile f(p);
+                return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+            };
+
+            if (!updKey.isEmpty()) {
+                const QByteArray raw = readExtracted(relToRaw.value(updKey));
+                if (!raw.isEmpty()) {
+                    const auto pair = parseAppUpdateYml(QString::fromUtf8(raw));
+                    if (!pair.first.isEmpty()) meta.updateFeedUrl = pair.first;
+                    if (!pair.second.isEmpty()) meta.githubRepo = pair.second;
+                }
+            }
+
+            if (hasProd) {
+                const QByteArray raw = readExtracted(relToRaw.value("resources/app/product.json"));
+                const QJsonObject prod = QJsonDocument::fromJson(raw).object();
+                if (!prod.isEmpty()) {
+                    const QString n = prod.value("nameLong").toString(prod.value("nameShort").toString());
+                    if (!n.isEmpty()) meta.appName = n;
+                    if (!prod.value("ideVersion").toString().isEmpty())
+                        meta.version = prod.value("ideVersion").toString();
+                    else if (!prod.value("version").toString().isEmpty())
+                        meta.version = prod.value("version").toString();
+                    if (!prod.value("urlProtocol").toString().isEmpty())
+                        meta.urlScheme = prod.value("urlProtocol").toString();
+                    if (!prod.value("applicationName").toString().isEmpty())
+                        meta.desktopName = prod.value("applicationName").toString();
+                    const auto pair = extractProductJsonUrls(prod);
+                    if (!pair.first.isEmpty() && meta.homepageUrl.isEmpty()) meta.homepageUrl = pair.first;
+                    if (!pair.second.isEmpty() && meta.updateFeedUrl.isEmpty()) meta.updateFeedUrl = pair.second;
+                }
+            }
+
+            if (hasPkg) {
+                const QByteArray raw = readExtracted(relToRaw.value("resources/app/package.json"));
+                const QJsonObject pkg = QJsonDocument::fromJson(raw).object();
+                if (!pkg.isEmpty()) {
+                    if (meta.version.isEmpty() && !pkg.value("version").toString().isEmpty())
+                        meta.version = pkg.value("version").toString();
+                    if (!pkg.value("description").toString().isEmpty())
+                        meta.summary = pkg.value("description").toString();
+                    if (!pkg.value("desktopName").toString().isEmpty()) {
+                        QString dn = pkg.value("desktopName").toString();
+                        if (dn.endsWith(".desktop"))
+                            dn.chop(8);
+                        meta.desktopName = dn;
+                    }
+                    const auto pair = extractPkgJsonUrls(pkg);
+                    if (!pair.first.isEmpty() && meta.homepageUrl.isEmpty()) meta.homepageUrl = pair.first;
+                    if (!pair.second.isEmpty() && meta.githubRepo.isEmpty()) meta.githubRepo = pair.second;
+                }
+            }
+
+            if (hasAsar) {
+                const QString extractedAsar = QDir(metaTmp.path()).filePath(stripLeadingDotSlash(relToRaw.value("resources/app.asar")));
                 if (QFileInfo::exists(extractedAsar)) {
                     const QByteArray pkgRaw = extractAsarEntry(extractedAsar, "package.json");
                     if (!pkgRaw.isEmpty()) {
@@ -986,9 +1214,55 @@ RpmMetadata inspectRpm(const QString &rpmPath) {
         return meta;
     }
 
+    const auto parsed = Parsers::parseLocalPackageFile(rpmPath);
+
+    // Fast path on Fedora: query RPM binary headers directly via `rpm -qp` (~15ms, zero payload decompression!).
+    const QString rpmBin = QStandardPaths::findExecutable("rpm");
+    if (!rpmBin.isEmpty()) {
+        QProcess hdrProc;
+        hdrProc.setStandardInputFile(QProcess::nullDevice());
+        hdrProc.start(rpmBin, {"-qp", "--qf", "%{NAME}\t%{VERSION}\t%{ARCH}\t%{URL}\t%{SUMMARY}\n", rpmPath});
+        if (hdrProc.waitForFinished(4000) && hdrProc.exitCode() == 0) {
+            const QString line = QString::fromUtf8(hdrProc.readAllStandardOutput()).trimmed().section('\n', 0, 0);
+            const QStringList cols = line.split('\t');
+            if (cols.size() >= 3 && !cols[0].trimmed().isEmpty()) {
+                meta.packageName = cols[0].trimmed();
+                meta.slug = Parsers::sanitizeSlug(meta.packageName);
+                meta.version = sanitizePkgVer(cols[1].trimmed());
+                meta.architecture = cols[2].trimmed();
+                if (cols.size() >= 4 && cols[3].trimmed() != "(none)")
+                    meta.homepage = cols[3].trimmed();
+                if (cols.size() >= 5 && cols[4].trimmed() != "(none)")
+                    meta.summary = cols[4].trimmed();
+
+                QProcess listProc;
+                listProc.setStandardInputFile(QProcess::nullDevice());
+                listProc.start(rpmBin, {"-qpl", rpmPath});
+                if (listProc.waitForFinished(4000) && listProc.exitCode() == 0) {
+                    const QStringList files = QString::fromUtf8(listProc.readAllStandardOutput()).split('\n', Qt::SkipEmptyParts);
+                    for (const QString &rawP : files) {
+                        const QString norm = rawP.trimmed();
+                        if (norm.endsWith("/chrome-sandbox"))
+                            meta.chromeSandboxPaths.append(norm);
+                        else if (norm.startsWith("/usr/share/applications/") && norm.endsWith(".desktop"))
+                            meta.desktopFiles.append(norm);
+                    }
+                    meta.hasChromeSandbox = !meta.chromeSandboxPaths.isEmpty();
+                }
+
+                if (meta.summary.isEmpty())
+                    meta.summary = meta.packageName + " (native Fedora RPM)";
+                if (meta.summary.size() > 120)
+                    meta.summary = meta.summary.left(117) + "...";
+                meta.valid = true;
+                return meta;
+            }
+        }
+    }
+
     const QString bsdtar = QStandardPaths::findExecutable("bsdtar");
     if (bsdtar.isEmpty()) {
-        meta.error = QStringLiteral("bsdtar is required to inspect .rpm packages");
+        meta.error = QStringLiteral("rpm or bsdtar is required to inspect .rpm packages");
         return meta;
     }
 
@@ -1000,7 +1274,6 @@ RpmMetadata inspectRpm(const QString &rpmPath) {
         return meta;
     }
 
-    const auto parsed = Parsers::parseLocalPackageFile(rpmPath);
     meta.packageName = parsed.valid && !parsed.displayName.isEmpty() ? parsed.displayName : fi.completeBaseName();
     meta.slug = parsed.valid && !parsed.name.isEmpty() ? parsed.name : Parsers::sanitizeSlug(meta.packageName);
     meta.version = sanitizePkgVer(parsed.version.isEmpty() ? QStringLiteral("1.0.0") : parsed.version);
@@ -1512,467 +1785,259 @@ LocalInstallOutcome installRpmLocal(const QString &rpmPath,
     return out;
 }
 
-QString generatePkgbuildFromArchive(const QString &archiveFilename,
-                                    const ArchiveMetadata &meta,
-                                    const QString &menuCategory,
-                                    const QString &sourceUrl,
-                                    const QString &sha256) {
-    const QString arch = QSysInfo::currentCpuArchitecture().contains("arm64") ||
-                                 QSysInfo::currentCpuArchitecture().contains("aarch64")
-                             ? QStringLiteral("aarch64")
-                             : QStringLiteral("x86_64");
-    const QString resolvedCat = MenuManager::inferMenuCategory(meta.appName, meta.summary, {}, menuCategory);
-    const QString binTarget = !meta.cliExecutable.isEmpty() ? meta.cliExecutable : meta.mainExecutable;
-    const QString execDesktop = !meta.mainExecutable.isEmpty()
-                                    ? ("/opt/" + meta.slug + "/" + meta.mainExecutable)
-                                    : ("/usr/bin/" + meta.slug);
+LocalInstallOutcome installFlatpakLocal(const QString &flatpakPath,
+                                        const FlatpakMetadata &meta,
+                                        bool addToMenu,
+                                        const QString &menuCategory,
+                                        const LogCallback &onLog,
+                                        const QString &homeDir) {
+    LocalInstallOutcome out;
+    auto log = [&onLog](const QString &msg) {
+        if (onLog) onLog(msg + "\n");
+    };
 
-    QString copySnippet;
-    if (!meta.topDir.isEmpty())
-        copySnippet = QString("  cp -a %1/. \"$pkgdir/opt/%2/\"").arg(shQuote(meta.topDir), meta.slug);
-    else
-        copySnippet = QString("  cp -a . \"$pkgdir/opt/%1/\"\n  rm -f \"$pkgdir/opt/%1/%2\"").arg(meta.slug, archiveFilename);
-
-    QString chmodLines;
-    for (int i = 0; i < std::min<int>(8, meta.allExecutables.size()); ++i) {
-        chmodLines += QString("  [ -f \"$pkgdir/opt/%1/%2\" ] && chmod 0755 \"$pkgdir/opt/%1/%2\"\n")
-                          .arg(meta.slug, meta.allExecutables[i]);
-    }
-    if (meta.hasChromeSandbox && !meta.chromeSandboxRelpath.isEmpty()) {
-        chmodLines += QString("  [ -f \"$pkgdir/opt/%1/%2\" ] && chmod 4755 \"$pkgdir/opt/%1/%2\"\n")
-                          .arg(meta.slug, meta.chromeSandboxRelpath);
+    const QString flatpak = QStandardPaths::findExecutable("flatpak");
+    if (flatpak.isEmpty()) {
+        out.error = QStringLiteral("flatpak is required to extract .flatpak files. Install 'flatpak' via DNF first.");
+        return out;
     }
 
-    QString symlinkSnippet;
-    if (!binTarget.isEmpty()) {
-        symlinkSnippet = QString("  install -dm755 \"$pkgdir/usr/bin\"\n"
-                                 "  ln -s \"/opt/%1/%2\" \"$pkgdir/usr/bin/%1\"\n")
-                             .arg(meta.slug, binTarget);
+    QTemporaryDir extractTmp;
+    if (!extractTmp.isValid()) {
+        out.error = QStringLiteral("Could not create temporary extraction directory");
+        return out;
     }
 
-    QString iconSnippet;
-    QString iconName = QStringLiteral("parcel");
-    if (!meta.iconRelpath.isEmpty()) {
-        const bool isSvg = meta.iconRelpath.endsWith(".svg", Qt::CaseInsensitive);
-        iconName = meta.slug;
-        if (isSvg) {
-            iconSnippet = QString("  install -Dm644 \"$pkgdir/opt/%1/%2\" \"$pkgdir/usr/share/icons/hicolor/scalable/apps/%1.svg\"\n")
-                              .arg(meta.slug, meta.iconRelpath);
-        } else {
-            iconSnippet = QString("  install -Dm644 \"$pkgdir/opt/%1/%2\" \"$pkgdir/usr/share/icons/hicolor/512x512/apps/%1.png\"\n")
-                              .arg(meta.slug, meta.iconRelpath);
+    log("Extracting Flatpak " + QFileInfo(flatpakPath).fileName() + " into isolated staging directory…");
+    QProcess exProc;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert(QStringLiteral("FLATPAK_USER_DIR"), extractTmp.path());
+    exProc.setProcessEnvironment(env);
+    exProc.setStandardInputFile(QProcess::nullDevice());
+    exProc.setProcessChannelMode(QProcess::MergedChannels);
+    exProc.start(flatpak, {"install", "--user", "--no-deps", "--noninteractive", "-y", flatpakPath});
+    if (!exProc.waitForFinished(180000) || exProc.exitCode() != 0) {
+        const QString details = QString::fromUtf8(exProc.readAllStandardOutput()).trimmed();
+        out.error = QString("Flatpak extraction failed: %1").arg(details.isEmpty() ? QStringLiteral("flatpak install exited with error") : details);
+        return out;
+    }
+
+    // Locate extracted active/files (or commit/files) directory inside the isolated FLATPAK_USER_DIR.
+    QString filesDir;
+    QString commitDir;
+    for (const QString &rootSub : {QStringLiteral("app"), QStringLiteral("runtime")}) {
+        const QString base = extractTmp.path() + "/" + rootSub;
+        if (!QDir(base).exists())
+            continue;
+        QDirIterator it(base, QDir::Dirs | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            const QString p = it.next();
+            if (QFileInfo(p).fileName() == QLatin1String("files") && QDir(p).exists()) {
+                filesDir = p;
+                commitDir = QFileInfo(p).absolutePath();
+                break;
+            }
         }
+        if (!filesDir.isEmpty())
+            break;
     }
 
-    const QString mimeLine = meta.urlScheme.isEmpty() ? QString() : ("MimeType=x-scheme-handler/" + meta.urlScheme + ";\n");
-    QString safeSummary = meta.summary;
-    safeSummary.replace('\n', ' ').replace('"', '\'');
-    const QString srcEntry = !sourceUrl.isEmpty() ? (archiveFilename + "::" + sourceUrl) : archiveFilename;
-    const QString sumEntry = !sha256.isEmpty() ? sha256 : QStringLiteral("SKIP");
-
-    return QString(
-               "pkgname=%1\n"
-               "pkgver=%2\n"
-               "pkgrel=1\n"
-               "pkgdesc=%3\n"
-               "arch=('%4')\n"
-               "url=%5\n"
-               "license=('custom')\n"
-               "options=('!strip' '!debug')\n"
-               "source=(%6)\n"
-               "sha256sums=(%7)\n"
-               "\n"
-               "package() {\n"
-               "  install -dm755 \"$pkgdir/opt/%1\"\n"
-               "  cd \"$srcdir\"\n"
-               "%8\n"
-               "%9"
-               "%10"
-               "%11"
-               "  install -dm755 \"$pkgdir/usr/share/applications\"\n"
-               "  cat > \"$pkgdir/usr/share/applications/%1.desktop\" <<'EOF'\n"
-               "[Desktop Entry]\n"
-               "Name=%12\n"
-               "Comment=%13\n"
-               "Exec=\"%14\" %U\n"
-               "Icon=%15\n"
-               "Type=Application\n"
-               "Terminal=false\n"
-               "StartupNotify=true\n"
-               "StartupWMClass=%16\n"
-               "Categories=%17;\n"
-               "%18EOF\n"
-               "  chmod 0644 \"$pkgdir/usr/share/applications/%1.desktop\"\n"
-               "}\n")
-        .arg(meta.slug,
-             meta.version,
-             shQuote(safeSummary),
-             arch,
-             shQuote(meta.homepageUrl),
-             shQuote(srcEntry),
-             shQuote(sumEntry),
-             copySnippet,
-             chmodLines)
-        .arg(symlinkSnippet,
-             iconSnippet,
-             meta.appName,
-             safeSummary,
-             execDesktop,
-             iconName,
-             meta.desktopName.isEmpty() ? meta.slug : meta.desktopName,
-             resolvedCat,
-             mimeLine);
-}
-
-QString generatePkgbuildFromDeb(const QString &debFilename,
-                                const DebMetadata &meta,
-                                const QString &sourceUrl,
-                                const QString &sha256) {
-    QString arch = QStringLiteral("x86_64");
-    const QString lowArch = meta.architecture.toLower();
-    if (lowArch == "all")
-        arch = QStringLiteral("any");
-    else if (lowArch == "arm64" || lowArch == "aarch64")
-        arch = QStringLiteral("aarch64");
-
-    QString sandboxFix;
-    for (const QString &sp : meta.chromeSandboxPaths) {
-        sandboxFix += QString("  [ -f \"$pkgdir%1\" ] && chmod 4755 \"$pkgdir%1\"\n").arg(sp);
+    if (filesDir.isEmpty()) {
+        out.error = QString("Could not locate extracted files/ payload in %1").arg(QFileInfo(flatpakPath).fileName());
+        return out;
     }
 
-    QString safeSummary = meta.summary;
-    safeSummary.replace('\n', ' ').replace('"', '\'');
-    const QString srcEntry = !sourceUrl.isEmpty() ? (debFilename + "::" + sourceUrl) : debFilename;
-    const QString sumEntry = !sha256.isEmpty() ? sha256 : QStringLiteral("SKIP");
-
-    return QString(
-               "pkgname=%1\n"
-               "pkgver=%2\n"
-               "pkgrel=1\n"
-               "pkgdesc=%3\n"
-               "arch=('%4')\n"
-               "url=%5\n"
-               "license=('custom')\n"
-               "options=('!strip' '!debug')\n"
-               "source=(%6)\n"
-               "noextract=(%7)\n"
-               "sha256sums=(%8)\n"
-               "\n"
-               "package() {\n"
-               "  cd \"$srcdir\"\n"
-               "  bsdtar -xf %7\n"
-               "  bsdtar -xf data.tar.* -C \"$pkgdir\"\n"
-               "%9"
-               "}\n")
-        .arg(meta.slug,
-             meta.version,
-             shQuote(safeSummary),
-             arch,
-             shQuote(meta.homepage),
-             shQuote(srcEntry),
-             shQuote(debFilename),
-             shQuote(sumEntry),
-             sandboxFix);
-}
-
-QString generatePkgbuildFromRpm(const QString &rpmFilename,
-                                const RpmMetadata &meta,
-                                const QString &sourceUrl,
-                                const QString &sha256) {
-    QString arch = QStringLiteral("x86_64");
-    const QString lowArch = meta.architecture.toLower();
-    if (lowArch == "noarch" || lowArch == "any")
-        arch = QStringLiteral("any");
-    else if (lowArch == "arm64" || lowArch == "aarch64")
-        arch = QStringLiteral("aarch64");
-
-    QString sandboxFix;
-    for (const QString &sp : meta.chromeSandboxPaths) {
-        sandboxFix += QString("  [ -f \"$pkgdir%1\" ] && chmod 4755 \"$pkgdir%1\"\n").arg(sp);
-    }
-
-    QString safeSummary = meta.summary;
-    safeSummary.replace('\n', ' ').replace('"', '\'');
-    const QString srcEntry = !sourceUrl.isEmpty() ? (rpmFilename + "::" + sourceUrl) : rpmFilename;
-    const QString sumEntry = !sha256.isEmpty() ? sha256 : QStringLiteral("SKIP");
-
-    return QString(
-               "pkgname=%1\n"
-               "pkgver=%2\n"
-               "pkgrel=1\n"
-               "pkgdesc=%3\n"
-               "arch=('%4')\n"
-               "url=%5\n"
-               "license=('custom')\n"
-               "options=('!strip' '!debug')\n"
-               "source=(%6)\n"
-               "noextract=(%7)\n"
-               "sha256sums=(%8)\n"
-               "\n"
-               "package() {\n"
-               "  cd \"$srcdir\"\n"
-               "  bsdtar -xf %7 -C \"$pkgdir\"\n"
-               "  rm -rf \"$pkgdir/usr/lib/.build-id\"\n"
-               "%9"
-               "}\n")
-        .arg(meta.slug,
-             meta.version,
-             shQuote(safeSummary),
-             arch,
-             shQuote(meta.homepage),
-             shQuote(srcEntry),
-             shQuote(rpmFilename),
-             shQuote(sumEntry),
-             sandboxFix);
-}
-
-QString generatePkgbuildFromAppImage(const QString &appImageFilename,
-                                     const QString &slug,
-                                     const QString &displayName,
-                                     const QString &version,
-                                     const QString &summary,
-                                     const QString &homepage,
-                                     const QString &menuCategory,
-                                     const QString &sourceUrl,
-                                     const QString &sha256) {
-    const QString arch = QSysInfo::currentCpuArchitecture().contains("arm64") ||
-                                 QSysInfo::currentCpuArchitecture().contains("aarch64")
-                             ? QStringLiteral("aarch64")
-                             : QStringLiteral("x86_64");
-    const QString safeSlug = Parsers::sanitizeSlug(slug);
-    const QString safeVer = sanitizePkgVer(version.isEmpty() ? QStringLiteral("1.0.0") : version);
-    const QString title = displayName.isEmpty() ? safeSlug : displayName;
-    QString safeSummary = summary.isEmpty() ? (title + " (packaged from AppImage)") : summary;
-    safeSummary.replace('\n', ' ').replace('"', '\'');
-    const QString resolvedCat = MenuManager::inferMenuCategory(title, safeSummary, {}, menuCategory);
-    const QString srcEntry = !sourceUrl.isEmpty() ? (appImageFilename + "::" + sourceUrl) : appImageFilename;
-    const QString sumEntry = !sha256.isEmpty() ? sha256 : QStringLiteral("SKIP");
-
-    return QString(
-               "pkgname=%1\n"
-               "pkgver=%2\n"
-               "pkgrel=1\n"
-               "pkgdesc=%3\n"
-               "arch=('%4')\n"
-               "url=%5\n"
-               "license=('custom')\n"
-               "options=('!strip' '!debug')\n"
-               "source=(%6)\n"
-               "noextract=(%7)\n"
-               "sha256sums=(%8)\n"
-               "\n"
-               "package() {\n"
-               "  install -dm755 \"$pkgdir/opt/%1\" \"$pkgdir/usr/bin\" \"$pkgdir/usr/share/applications\"\n"
-               "  chmod +x \"$srcdir\"/%7\n"
-               "  _icon='parcel'\n"
-               "  _exec=\"/opt/%1/%9\"\n"
-               "  _name=%10\n"
-               "  _comment=%11\n"
-               "  _wmclass='%1'\n"
-               "  _tmp=$(mktemp -d)\n"
-               "  if (cd \"$_tmp\" && \"$srcdir\"/%7 --appimage-extract >/dev/null 2>&1) && [ -d \"$_tmp/squashfs-root\" ]; then\n"
-               "    cp -a \"$_tmp/squashfs-root/.\" \"$pkgdir/opt/%1/\"\n"
-               "    chmod -R a+rX \"$pkgdir/opt/%1\"\n"
-               "    find \"$pkgdir/opt/%1\" -name chrome-sandbox -type f -exec chmod 4755 {} +\n"
-               "    if [ -x \"$pkgdir/opt/%1/AppRun\" ]; then\n"
-               "      _exec=\"/opt/%1/AppRun\"\n"
-               "    else\n"
-               "      install -Dm755 \"$srcdir\"/%7 \"$pkgdir/opt/%1/%9\"\n"
-               "    fi\n"
-               "    if [ -d \"$_tmp/squashfs-root/usr/share/icons\" ]; then\n"
-               "      install -dm755 \"$pkgdir/usr/share/icons\"\n"
-               "      cp -a \"$_tmp/squashfs-root/usr/share/icons/.\" \"$pkgdir/usr/share/icons/\"\n"
-               "    fi\n"
-               "    _png=$(ls -S \"$_tmp\"/squashfs-root/*.png 2>/dev/null | head -n1)\n"
-               "    _svg=$(ls -S \"$_tmp\"/squashfs-root/*.svg 2>/dev/null | head -n1)\n"
-               "    if [ -n \"$_svg\" ]; then\n"
-               "      install -Dm644 \"$_svg\" \"$pkgdir/usr/share/icons/hicolor/scalable/apps/%1.svg\"\n"
-               "      _icon='%1'\n"
-               "    elif [ -n \"$_png\" ]; then\n"
-               "      install -Dm644 \"$_png\" \"$pkgdir/usr/share/icons/hicolor/256x256/apps/%1.png\"\n"
-               "      _icon='%1'\n"
-               "    fi\n"
-               "    _df=$(ls \"$_tmp\"/squashfs-root/*.desktop 2>/dev/null | head -n1)\n"
-               "    if [ -n \"$_df\" ]; then\n"
-               "      _dn=$(grep -m1 '^Name=' \"$_df\" | cut -d= -f2-)\n"
-               "      _dc=$(grep -m1 '^Comment=' \"$_df\" | cut -d= -f2-)\n"
-               "      _dw=$(grep -m1 '^StartupWMClass=' \"$_df\" | cut -d= -f2-)\n"
-               "      [ -n \"$_dn\" ] && _name=\"$_dn\"\n"
-               "      [ -n \"$_dc\" ] && _comment=\"$_dc\"\n"
-               "      [ -n \"$_dw\" ] && _wmclass=\"$_dw\"\n"
-               "    fi\n"
-               "  else\n"
-               "    install -Dm755 \"$srcdir\"/%7 \"$pkgdir/opt/%1/%9\"\n"
-               "  fi\n"
-               "  rm -rf \"$_tmp\"\n"
-               "  ln -s \"${_exec}\" \"$pkgdir/usr/bin/%1\"\n"
-               "  cat > \"$pkgdir/usr/share/applications/%1.desktop\" <<EOF\n"
-               "[Desktop Entry]\n"
-               "Name=${_name}\n"
-               "Comment=${_comment}\n"
-               "Exec=\"${_exec}\" %U\n"
-               "Icon=${_icon}\n"
-               "Type=Application\n"
-               "Terminal=false\n"
-               "StartupNotify=true\n"
-               "StartupWMClass=${_wmclass}\n"
-               "Categories=%12;\n"
-               "EOF\n"
-               "  chmod 0644 \"$pkgdir/usr/share/applications/%1.desktop\"\n"
-               "}\n")
-        .arg(safeSlug,
-             safeVer,
-             shQuote(safeSummary),
-             arch,
-             shQuote(homepage),
-             shQuote(srcEntry),
-             shQuote(appImageFilename),
-             shQuote(sumEntry),
-             appImageFilename)
-        .arg(shQuote(title),
-             shQuote(safeSummary),
-             resolvedCat);
-}
-
-AurExportResult exportAurPackage(const QString &pkgbuildDir,
-                                 const QString &exportRoot,
-                                 const QString &pkgName,
-                                 const QString &downloadUrl,
-                                 const QString &homepageUrl,
-                                 const QString &maintainerHeader) {
-    AurExportResult res;
-    const QString srcPbPath = QDir(pkgbuildDir).filePath("PKGBUILD");
-    if (!QFileInfo::exists(srcPbPath)) {
-        res.error = QString("No verified PKGBUILD found in %1").arg(pkgbuildDir);
-        return res;
-    }
-
-    QFile inFile(srcPbPath);
-    if (!inFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        res.error = QString("Could not read %1").arg(srcPbPath);
-        return res;
-    }
-    QString pb = QString::fromUtf8(inFile.readAll());
-    inFile.close();
-
-    // AUR convention for prebuilt binary repackages is "<name>-bin".
-    const QString baseSlug = Parsers::sanitizeSlug(pkgName);
-    const QString aurName = baseSlug.endsWith("-bin") ? baseSlug : (baseSlug + "-bin");
-    res.aurPkgName = aurName;
-
-    // Extract original source filename from PKGBUILD to compute real SHA-256 if staged in pkgbuildDir.
-    QString localSourceName;
-    static const QRegularExpression srcLineRe(R"((?m)^source=\(([^)]+)\))");
-    if (auto m = srcLineRe.match(pb); m.hasMatch()) {
-        QString raw = m.captured(1).trimmed();
-        raw.remove('\'').remove('"');
-        const int sep = raw.indexOf("::");
-        localSourceName = (sep > 0) ? raw.left(sep) : raw;
-    }
-
-    QString sha256Hex;
-    if (!localSourceName.isEmpty()) {
-        const QString stagedPath = QDir(pkgbuildDir).filePath(localSourceName);
-        QFile sf(stagedPath);
-        if (sf.exists() && sf.open(QIODevice::ReadOnly)) {
-            QCryptographicHash hash(QCryptographicHash::Sha256);
-            if (hash.addData(&sf))
-                sha256Hex = QString::fromLatin1(hash.result().toHex());
-        }
-    }
-
-    // Rewrite pkgname -> <name>-bin with provides/conflicts, plus upstream download URL & real sha256 when available.
-    static const QRegularExpression pkgnameRe(R"((?m)^pkgname=.*$)");
-    pb.replace(pkgnameRe, QString("pkgname=%1\nprovides=('%2')\nconflicts=('%2')").arg(aurName, baseSlug));
-
-    if (!maintainerHeader.trimmed().isEmpty() && !pb.startsWith("# Maintainer:"))
-        pb.prepend(maintainerHeader.trimmed() + "\n");
-
-    if (!homepageUrl.isEmpty()) {
-        static const QRegularExpression urlRe(R"((?m)^url=.*$)");
-        if (urlRe.match(pb).hasMatch())
-            pb.replace(urlRe, "url=" + shQuote(homepageUrl));
-    }
-
-    if (!downloadUrl.isEmpty() && !localSourceName.isEmpty()) {
-        pb.replace(srcLineRe, QString("source=(%1)").arg(shQuote(localSourceName + "::" + downloadUrl)));
-        if (!sha256Hex.isEmpty()) {
-            static const QRegularExpression sumRe(R"((?m)^sha256sums=\([^)]+\))");
-            pb.replace(sumRe, QString("sha256sums=(%1)").arg(shQuote(sha256Hex)));
-        }
-    } else if (!sha256Hex.isEmpty()) {
-        static const QRegularExpression sumRe(R"((?m)^sha256sums=\([^)]+\))");
-        pb.replace(sumRe, QString("sha256sums=(%1)").arg(shQuote(sha256Hex)));
-    }
-
-    const QString outDir = QDir(exportRoot).filePath(aurName);
-    QDir(outDir).removeRecursively();
-    if (!QDir().mkpath(outDir)) {
-        res.error = QString("Could not create export directory %1").arg(outDir);
-        return res;
-    }
-
-    const QString outPbPath = QDir(outDir).filePath("PKGBUILD");
-    QSaveFile outPb(outPbPath);
-    if (!outPb.open(QIODevice::WriteOnly | QIODevice::Truncate) ||
-        outPb.write(pb.toUtf8()) < 0 || !outPb.commit()) {
-        res.error = QString("Could not write %1").arg(outPbPath);
-        return res;
-    }
-
-    // Generate .SRCINFO via makepkg --printsrcinfo (required for AUR git push).
-    const QString outSrcInfoPath = QDir(outDir).filePath(".SRCINFO");
-    const QString makepkg = QStandardPaths::findExecutable("makepkg");
-    if (!makepkg.isEmpty()) {
-        QProcess siProc;
-        siProc.setWorkingDirectory(outDir);
-        siProc.start(makepkg, {"--printsrcinfo"});
-        if (siProc.waitForFinished(15000) && siProc.exitCode() == 0) {
-            QSaveFile siFile(outSrcInfoPath);
-            if (siFile.open(QIODevice::WriteOnly | QIODevice::Truncate) &&
-                siFile.write(siProc.readAllStandardOutput()) >= 0 && siFile.commit()) {
-                res.srcinfoPath = outSrcInfoPath;
+    // Read command= from extracted metadata file if it wasn't available beforehand (e.g. .flatpakref).
+    QString command = stripAppPrefix(meta.command);
+    if (command.isEmpty() && !commitDir.isEmpty() && QFileInfo::exists(commitDir + "/metadata")) {
+        QFile mf(commitDir + "/metadata");
+        if (mf.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            for (const QString &rawLine : QString::fromUtf8(mf.readAll()).split('\n')) {
+                const QString line = rawLine.trimmed();
+                if (line.startsWith("command=")) {
+                    command = stripAppPrefix(line.mid(8));
+                    break;
+                }
             }
         }
     }
 
-    const QString readmePath = QDir(outDir).filePath("PUBLISH_TO_AUR.md");
-    const QString urlNote = downloadUrl.isEmpty()
-                                ? QStringLiteral("> Note: This package was converted from a local file without a recorded download URL.\n"
-                                                 "> Before pushing to the AUR, replace the `source=(...)` entry in `PKGBUILD` with the\n"
-                                                 "> public upstream download URL and run `updpkgsums && makepkg --printsrcinfo > .SRCINFO`.\n\n")
-                                : QString();
-    const QString readme = QString(
-                               "# Publishing `%1` for All Arch & Omarchy Users\n\n"
-                               "Official Arch Linux `core`/`extra` repositories only accept packages directly from\n"
-                               "Arch Package Maintainers. The standard community repository for sharing verified\n"
-                               "Arch packages with everyone (installable via Parcel, `yay`, or `paru`) is the **AUR**\n"
-                               "(Arch User Repository) — packages that gain wide adoption there can later be promoted\n"
-                               "into Arch `extra` or Omarchy's own repository.\n\n"
-                               "%2"
-                               "## Steps to Publish to the AUR\n\n"
-                               "1. Create an account at https://aur.archlinux.org and add your SSH public key.\n"
-                               "2. Review `PKGBUILD` and `.SRCINFO` in this folder.\n"
-                               "3. Push the package repository:\n\n"
-                               "```bash\n"
-                               "git clone ssh://aur@aur.archlinux.org/%1.git /tmp/%1-aur\n"
-                               "cp %3/PKGBUILD %3/.SRCINFO /tmp/%1-aur/\n"
-                               "cd /tmp/%1-aur\n"
-                               "git add PKGBUILD .SRCINFO\n"
-                               "git commit -m \"Initial upload of %1\"\n"
-                               "git push -u origin master\n"
-                               "```\n")
-                               .arg(aurName, urlNote, outDir);
-    QSaveFile rmFile(readmePath);
-    if (rmFile.open(QIODevice::WriteOnly | QIODevice::Truncate) &&
-        rmFile.write(readme.toUtf8()) >= 0 && rmFile.commit()) {
-        res.readmePath = readmePath;
+    const QString slug = meta.slug.isEmpty() ? deriveSlugFromAppId(meta.appId) : meta.slug;
+    const QString displayName = meta.appName.isEmpty() ? deriveDisplayNameFromAppId(meta.appId) : meta.appName;
+    const QString home = homeDir.isEmpty() ? QDir::homePath() : homeDir;
+    const QString dest = home + "/.local/opt/" + slug;
+    const QString binDir = home + "/.local/bin";
+    const QString appsDir = home + "/.local/share/applications";
+    const QString userIcons = home + "/.local/share/icons";
+
+    for (const QString &d : {home + "/.local/opt", binDir, appsDir, userIcons})
+        QDir().mkpath(d);
+
+    if (QDir(dest).exists())
+        QDir(dest).removeRecursively();
+    QDir().mkpath(dest);
+
+    log("Copying Flatpak payload into " + dest + "…");
+    copyDirectoryRecursive(filesDir, dest);
+    QFile::remove(dest + "/.ref");
+
+    // Detect Electron chrome-sandbox if bundled inside the Flatpak.
+    bool hasChromeSandbox = false;
+    {
+        QDirIterator sbIt(dest, {"chrome-sandbox"}, QDir::Files, QDirIterator::Subdirectories);
+        hasChromeSandbox = sbIt.hasNext();
     }
 
-    res.ok = true;
-    res.exportDir = outDir;
-    res.pkgbuildPath = outPbPath;
-    return res;
+    // Resolve the main executable relative to dest.
+    QString execRel;
+    if (!command.isEmpty()) {
+        if (QFileInfo::exists(dest + "/bin/" + command))
+            execRel = "bin/" + command;
+        else if (QFileInfo::exists(dest + "/" + command))
+            execRel = command;
+    }
+    if (execRel.isEmpty()) {
+        QDir fbin(dest + "/bin");
+        if (fbin.exists()) {
+            const QFileInfoList bins = fbin.entryInfoList(QDir::Files | QDir::Executable | QDir::NoDotAndDotDot);
+            if (!bins.isEmpty())
+                execRel = "bin/" + bins.first().fileName();
+            else {
+                const QFileInfoList anyFiles = fbin.entryInfoList(QDir::Files | QDir::NoDotAndDotDot);
+                if (!anyFiles.isEmpty())
+                    execRel = "bin/" + anyFiles.first().fileName();
+            }
+        }
+    }
+
+    // Write a portable wrapper script that sets PATH, LD_LIBRARY_PATH, and XDG_DATA_DIRS to dest.
+    const QString wrapperPath = dest + "/parcel-run.sh";
+    if (!execRel.isEmpty()) {
+        const QString targetExec = dest + "/" + execRel;
+        QFile::setPermissions(targetExec, QFile::permissions(targetExec) | QFile::ExeOwner | QFile::ExeGroup | QFile::ExeOther);
+
+        QString escDest = dest;
+        escDest.replace('\\', "\\\\").replace('"', "\\\"");
+        QString escExec = targetExec;
+        escExec.replace('\\', "\\\\").replace('"', "\\\"");
+        const QString sandboxFlag = hasChromeSandbox ? QStringLiteral(" --no-sandbox") : QString();
+        const QString wrapperContent = QString(
+            "#!/bin/sh\n"
+            "APP_ROOT=\"%1\"\n"
+            "export PATH=\"$APP_ROOT/bin:$PATH\"\n"
+            "export LD_LIBRARY_PATH=\"$APP_ROOT/lib:$APP_ROOT/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\"\n"
+            "export XDG_DATA_DIRS=\"$APP_ROOT/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}\"\n"
+            "[ -d \"$APP_ROOT/lib/girepository-1.0\" ] && export GI_TYPELIB_PATH=\"$APP_ROOT/lib/girepository-1.0${GI_TYPELIB_PATH:+:$GI_TYPELIB_PATH}\"\n"
+            "exec \"%2\"%3 \"$@\"\n")
+            .arg(escDest, escExec, sandboxFlag);
+
+        QSaveFile wf(wrapperPath);
+        if (wf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            const QByteArray payload = wrapperContent.toUtf8();
+            if (wf.write(payload) == payload.size() && wf.commit()) {
+                QFile::setPermissions(wrapperPath,
+                                      QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner |
+                                          QFile::ReadGroup | QFile::ExeGroup |
+                                          QFile::ReadOther | QFile::ExeOther);
+                const QString link = binDir + "/" + slug;
+                QFile::remove(link);
+                QFile::link(wrapperPath, link);
+                out.symlinkPath = link;
+                log("Created launcher wrapper & CLI link: " + link);
+            }
+        }
+    }
+
+    // Copy icons from files/share/icons (or export/share/icons) into ~/.local/share/icons.
+    if (QDir(dest + "/share/icons").exists())
+        copyDirectoryRecursive(dest + "/share/icons", userIcons);
+    else if (!commitDir.isEmpty() && QDir(commitDir + "/export/share/icons").exists())
+        copyDirectoryRecursive(commitDir + "/export/share/icons", userIcons);
+
+    if (addToMenu) {
+        QString srcAppsDir;
+        if (QDir(dest + "/share/applications").exists() &&
+            !QDir(dest + "/share/applications").entryInfoList({"*.desktop"}, QDir::Files).isEmpty()) {
+            srcAppsDir = dest + "/share/applications";
+        } else if (!commitDir.isEmpty() && QDir(commitDir + "/export/share/applications").exists()) {
+            srcAppsDir = commitDir + "/export/share/applications";
+        }
+
+        const QString execTarget = QFileInfo::exists(wrapperPath) ? wrapperPath : (dest + "/" + execRel);
+        if (!srcAppsDir.isEmpty()) {
+            for (const QFileInfo &df : QDir(srcAppsDir).entryInfoList({"*.desktop"}, QDir::Files)) {
+                QFile in(df.absoluteFilePath());
+                if (!in.open(QIODevice::ReadOnly | QIODevice::Text))
+                    continue;
+                const QString text = QString::fromUtf8(in.readAll());
+                QStringList rewritten;
+                bool hasCat = false;
+                QString resolvedCat;
+                for (const QString &line : text.split('\n')) {
+                    if (line.startsWith("Exec=")) {
+                        const QString rawVal = line.mid(5);
+                        QString fieldCode;
+                        if (rawVal.contains("%U")) fieldCode = QStringLiteral(" %U");
+                        else if (rawVal.contains("%F")) fieldCode = QStringLiteral(" %F");
+                        else if (rawVal.contains("%u")) fieldCode = QStringLiteral(" %u");
+                        else if (rawVal.contains("%f")) fieldCode = QStringLiteral(" %f");
+                        rewritten.append("Exec=\"" + execTarget + "\"" + fieldCode);
+                    } else if (line.startsWith("Categories=")) {
+                        hasCat = true;
+                        const QString existing = line.mid(11);
+                        resolvedCat = MenuManager::inferMenuCategory(displayName, meta.summary, existing, menuCategory);
+                        rewritten.append("Categories=" + MenuManager::normalizeCategoriesLine(existing, resolvedCat));
+                    } else if (line.startsWith("X-Flatpak=")) {
+                        continue;
+                    } else if (!line.isEmpty()) {
+                        rewritten.append(line);
+                    }
+                }
+                if (!hasCat) {
+                    resolvedCat = MenuManager::inferMenuCategory(displayName, meta.summary, {}, menuCategory);
+                    rewritten.append("Categories=" + resolvedCat + ";");
+                }
+                rewritten.append("X-Parcel-Managed=true");
+
+                const QString outDf = appsDir + "/" + df.fileName();
+                QSaveFile saveF(outDf);
+                if (saveF.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                    const QByteArray payload = (rewritten.join('\n') + '\n').toUtf8();
+                    if (saveF.write(payload) == payload.size() && saveF.commit()) {
+                        QFile::setPermissions(outDf,
+                                              QFile::ReadOwner | QFile::WriteOwner | QFile::ReadGroup | QFile::ReadOther);
+                        if (out.desktopPath.isEmpty()) {
+                            out.desktopPath = outDf;
+                            out.menuCategory = resolvedCat;
+                        }
+                        log("Installed local launcher: " + outDf);
+                    }
+                }
+            }
+        } else if (!execTarget.isEmpty()) {
+            const QString resolvedCat = MenuManager::inferMenuCategory(displayName, meta.summary, {}, menuCategory);
+            const QString desktopPath = appsDir + "/parcel-" + slug + ".desktop";
+            const QString content = Parsers::desktopFileContents(
+                slug, displayName, meta.summary, execTarget, meta.appId.isEmpty() ? QStringLiteral("parcel") : meta.appId, resolvedCat);
+            QSaveFile saveF(desktopPath);
+            if (saveF.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                const QByteArray payload = content.toUtf8();
+                if (saveF.write(payload) == payload.size() && saveF.commit()) {
+                    QFile::setPermissions(desktopPath,
+                                          QFile::ReadOwner | QFile::WriteOwner | QFile::ReadGroup | QFile::ReadOther);
+                    out.desktopPath = desktopPath;
+                    out.menuCategory = resolvedCat;
+                    log("Created launcher entry under '" + resolvedCat + "': " + desktopPath);
+                }
+            }
+        }
+        MenuManager::refreshDesktopCaches();
+    }
+
+    out.installPath = dest;
+    out.ok = true;
+    log("Extracted Flatpak '" + displayName + "' locally to " + dest);
+    return out;
 }
 
 ElfDependencyReport detectElfDependencies(const QString &rootDir) {
@@ -2092,9 +2157,8 @@ ElfDependencyReport detectElfDependencies(const QString &rootDir) {
     }
     report.missingLibraries.sort();
 
-    // Map resolved system library paths -> native packages via rpm -qf (Fedora) or pacman -Qoq (fallback).
+    // Map resolved system library paths -> native RPM packages via rpm -qf.
     const QString rpm = QStandardPaths::findExecutable("rpm");
-    const QString pacman = QStandardPaths::findExecutable("pacman");
     if (!rpm.isEmpty() && !resolvedPaths.isEmpty()) {
         QSet<QString> pkgSet;
         for (int offset = 0; offset < resolvedPaths.size(); offset += 40) {
@@ -2114,29 +2178,8 @@ ElfDependencyReport detectElfDependencies(const QString &rootDir) {
                     pkgSet.insert(trimmed);
             }
         }
-        report.archDepends = QStringList(pkgSet.cbegin(), pkgSet.cend());
-        report.archDepends.sort();
-    } else if (!pacman.isEmpty() && !resolvedPaths.isEmpty()) {
-        QSet<QString> pkgSet;
-        for (int offset = 0; offset < resolvedPaths.size(); offset += 40) {
-            QStringList args = {"-Qoq"};
-            const int end = std::min<int>(resolvedPaths.size(), offset + 40);
-            for (int i = offset; i < end; ++i)
-                args.append(resolvedPaths[i]);
-            QProcess pProc;
-            pProc.start(pacman, args);
-            if (!pProc.waitForFinished(10000)) {
-                pProc.kill();
-                continue;
-            }
-            for (const QString &pkg : QString::fromUtf8(pProc.readAllStandardOutput()).split('\n', Qt::SkipEmptyParts)) {
-                const QString trimmed = pkg.trimmed();
-                if (!trimmed.isEmpty())
-                    pkgSet.insert(trimmed);
-            }
-        }
-        report.archDepends = QStringList(pkgSet.cbegin(), pkgSet.cend());
-        report.archDepends.sort();
+        report.rpmDepends = QStringList(pkgSet.cbegin(), pkgSet.cend());
+        report.rpmDepends.sort();
     }
 
     return report;
@@ -2358,6 +2401,118 @@ QString generateRpmSpecFromAppImage(const QString &appImageFilename,
         .arg(safeSlug, safeVer, safeSummary, urlLine, appImageFilename, title, resolvedCat);
 }
 
+QString generateRpmSpecFromFlatpak(const QString &flatpakFilename,
+                                   const FlatpakMetadata &meta,
+                                   const QString &menuCategory,
+                                   const QString &sourceUrl) {
+    Q_UNUSED(sourceUrl);
+    const QString safeSlug = Parsers::sanitizeSlug(meta.slug.isEmpty() ? deriveSlugFromAppId(meta.appId) : meta.slug);
+    const QString safeVer = sanitizePkgVer(meta.version.isEmpty() ? QStringLiteral("1.0.0") : meta.version);
+    const QString title = meta.appName.isEmpty() ? safeSlug : meta.appName;
+    QString safeSummary = meta.summary.isEmpty() ? (title + " (converted from Flatpak by Parcel)") : meta.summary;
+    safeSummary.replace('\n', ' ').replace('%', "%%");
+    const QString resolvedCat = MenuManager::inferMenuCategory(title, meta.summary, {}, menuCategory);
+    const QString urlLine = meta.homepage.isEmpty() ? QString() : ("URL:            " + meta.homepage + "\n");
+    QString safeCmd = stripAppPrefix(meta.command);
+    safeCmd.replace('"', QString()).replace('\'', QString()).replace('$', QString()).replace('`', QString());
+    const QString iconFallback = meta.appId.isEmpty() ? QStringLiteral("parcel") : meta.appId;
+
+    return QString(
+               "%global debug_package %{nil}\n"
+               "%global __strip /bin/true\n"
+               "%global _build_id_links none\n\n"
+               "Name:           %1\n"
+               "Version:        %2\n"
+               "Release:        1%{?dist}\n"
+               "Summary:        %3\n"
+               "License:        LicenseRef-Proprietary\n"
+               "%4"
+               "Source0:        %5\n"
+               "BuildRequires:  flatpak\n"
+               "AutoReqProv:    no\n\n"
+               "%description\n"
+               "%3\n\n"
+               "%install\n"
+               "rm -rf \"%{_builddir}/fpextract\"\n"
+               "mkdir -p \"%{_builddir}/fpextract\" \"%{buildroot}/opt/%1\" \"%{buildroot}/usr/bin\" \"%{buildroot}/usr/share/applications\"\n"
+               "FLATPAK_USER_DIR=\"%{_builddir}/fpextract\" flatpak install --user --no-deps --noninteractive -y \"%{SOURCE0}\"\n"
+               "_files_dir=$(find \"%{_builddir}/fpextract/app\" \"%{_builddir}/fpextract/runtime\" -maxdepth 5 -type d -name files 2>/dev/null | head -n1)\n"
+               "if [ -z \"$_files_dir\" ] || [ ! -d \"$_files_dir\" ]; then\n"
+               "  echo \"Error: could not locate extracted Flatpak files/ payload\" >&2\n"
+               "  exit 1\n"
+               "fi\n"
+               "_commit_dir=$(dirname \"$_files_dir\")\n"
+               "cp -a \"$_files_dir/.\" \"%{buildroot}/opt/%1/\"\n"
+               "rm -f \"%{buildroot}/opt/%1/.ref\"\n"
+               "chmod -R a+rX \"%{buildroot}/opt/%1\" || true\n"
+               "find \"%{buildroot}/opt/%1\" -name chrome-sandbox -type f -exec chmod 4755 {} +\n"
+               "_cmd=\"%6\"\n"
+               "if [ -z \"$_cmd\" ] && [ -f \"$_commit_dir/metadata\" ]; then\n"
+               "  _cmd=$(sed -n 's|^command=||p' \"$_commit_dir/metadata\" | head -n1 | sed 's|^/app/||; s|^/||')\n"
+               "fi\n"
+               "if [ -n \"$_cmd\" ] && [ -e \"%{buildroot}/opt/%1/bin/$_cmd\" ]; then\n"
+               "  _target=\"/opt/%1/bin/$_cmd\"\n"
+               "elif [ -n \"$_cmd\" ] && [ -e \"%{buildroot}/opt/%1/$_cmd\" ]; then\n"
+               "  _target=\"/opt/%1/$_cmd\"\n"
+               "else\n"
+               "  _first_bin=$(find \"%{buildroot}/opt/%1/bin\" -maxdepth 1 \\( -type f -o -type l \\) 2>/dev/null | head -n1)\n"
+               "  if [ -n \"$_first_bin\" ]; then\n"
+               "    _target=\"${_first_bin#%{buildroot}}\"\n"
+               "  else\n"
+               "    _target=\"/opt/%1/bin/%1\"\n"
+               "  fi\n"
+               "fi\n"
+               "cat > \"%{buildroot}/usr/bin/%1\" <<'WRAPEOF'\n"
+               "#!/bin/sh\n"
+               "APP_ROOT=\"/opt/%1\"\n"
+               "export PATH=\"$APP_ROOT/bin:$PATH\"\n"
+               "export LD_LIBRARY_PATH=\"$APP_ROOT/lib:$APP_ROOT/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\"\n"
+               "export XDG_DATA_DIRS=\"$APP_ROOT/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}\"\n"
+               "[ -d \"$APP_ROOT/lib/girepository-1.0\" ] && export GI_TYPELIB_PATH=\"$APP_ROOT/lib/girepository-1.0${GI_TYPELIB_PATH:+:$GI_TYPELIB_PATH}\"\n"
+               "exec \"__TARGET__\" \"$@\"\n"
+               "WRAPEOF\n"
+               "sed -i \"s|__TARGET__|${_target}|g\" \"%{buildroot}/usr/bin/%1\"\n"
+               "chmod 0755 \"%{buildroot}/usr/bin/%1\"\n"
+               "if [ -d \"%{buildroot}/opt/%1/share/icons\" ]; then\n"
+               "  mkdir -p \"%{buildroot}/usr/share/icons\"\n"
+               "  cp -a \"%{buildroot}/opt/%1/share/icons/.\" \"%{buildroot}/usr/share/icons/\"\n"
+               "elif [ -d \"$_commit_dir/export/share/icons\" ]; then\n"
+               "  mkdir -p \"%{buildroot}/usr/share/icons\"\n"
+               "  cp -a \"$_commit_dir/export/share/icons/.\" \"%{buildroot}/usr/share/icons/\"\n"
+               "fi\n"
+               "_df_found=0\n"
+               "for _src_apps in \"%{buildroot}/opt/%1/share/applications\" \"$_commit_dir/export/share/applications\"; do\n"
+               "  [ -d \"$_src_apps\" ] || continue\n"
+               "  for _df in \"$_src_apps/\"*.desktop; do\n"
+               "    [ -f \"$_df\" ] || continue\n"
+               "    _df_found=1\n"
+               "    _base=$(basename \"$_df\")\n"
+               "    sed -E \"s|^Exec=.*$|Exec=/usr/bin/%1 %%U|\" \"$_df\" > \"%{buildroot}/usr/share/applications/${_base}\"\n"
+               "    chmod 0644 \"%{buildroot}/usr/share/applications/${_base}\"\n"
+               "  done\n"
+               "  [ \"$_df_found\" -eq 1 ] && break\n"
+               "done\n"
+               "if [ \"$_df_found\" -eq 0 ]; then\n"
+               "  cat > \"%{buildroot}/usr/share/applications/%1.desktop\" <<'EOF'\n"
+               "[Desktop Entry]\n"
+               "Name=%7\n"
+               "Comment=%3\n"
+               "Exec=/usr/bin/%1 %%U\n"
+               "Icon=%8\n"
+               "Type=Application\n"
+               "Terminal=false\n"
+               "StartupNotify=true\n"
+               "StartupWMClass=%1\n"
+               "Categories=%9;\n"
+               "EOF\n"
+               "  chmod 0644 \"%{buildroot}/usr/share/applications/%1.desktop\"\n"
+               "fi\n"
+               "rm -rf \"%{buildroot}/usr/lib/.build-id\"\n"
+               "find \"%{buildroot}\" -mindepth 1 \\( -type f -o -type l \\) | sed 's|^%{buildroot}||; s|.*|\"&\"|' > \"%{_builddir}/files.list\"\n\n"
+               "%files -f %{_builddir}/files.list\n")
+        .arg(safeSlug, safeVer, safeSummary, urlLine, flatpakFilename, safeCmd, title, iconFallback, resolvedCat);
+}
+
 QString injectRequiresIntoRpmSpec(const QString &specText, const QStringList &reqList) {
     if (reqList.isEmpty())
         return specText;
@@ -2420,7 +2575,7 @@ LintReport lintRpmPackage(const QString &specPath, const QString &builtRpmPath) 
     }
 
     const QString rpmlint = QStandardPaths::findExecutable("rpmlint");
-    rep.namcapAvailable = !rpmlint.isEmpty();
+    rep.rpmlintAvailable = !rpmlint.isEmpty();
     if (!rpmlint.isEmpty()) {
         QStringList targets;
         if (!specPath.isEmpty() && QFileInfo::exists(specPath))
@@ -2452,36 +2607,6 @@ LintReport lintRpmPackage(const QString &specPath, const QString &builtRpmPath) 
     rep.rawOutput = rawLines.isEmpty() ? (rep.errors + rep.warnings + rep.info).join('\n') : rawLines.join('\n');
     rep.ok = rep.errors.isEmpty();
     return rep;
-}
-
-QString injectDependsIntoPkgbuild(const QString &pkgbuildText, const QStringList &depends) {
-    if (depends.isEmpty())
-        return pkgbuildText;
-
-    QStringList quoted;
-    quoted.reserve(depends.size());
-    for (const QString &d : depends) {
-        const QString clean = d.trimmed();
-        if (!clean.isEmpty())
-            quoted.append(shQuote(clean));
-    }
-    if (quoted.isEmpty())
-        return pkgbuildText;
-
-    const QString dependsLine = QString("depends=(%1)").arg(quoted.join(' '));
-    QString out = pkgbuildText;
-    static const QRegularExpression existingDepRe(R"((?m)^depends=\([^)]*\)$)");
-    if (existingDepRe.match(out).hasMatch()) {
-        out.replace(existingDepRe, dependsLine);
-        return out;
-    }
-
-    static const QRegularExpression licenseRe(R"((?m)^license=\([^)]*\)$)");
-    if (auto m = licenseRe.match(out); m.hasMatch()) {
-        out.insert(m.capturedEnd(), "\n" + dependsLine);
-        return out;
-    }
-    return dependsLine + "\n" + out;
 }
 
 ChecksumResult verifyFileSha256(const QString &filePath, const QString &expectedHex) {
@@ -2567,76 +2692,6 @@ ChecksumResult verifyFileSha256(const QString &filePath, const QString &expected
     return res;
 }
 
-LintReport lintArchPackage(const QString &pkgbuildPath, const QString &builtPkgPath) {
-    LintReport rep;
-    QStringList rawLines;
-
-    // 1. Built-in static PKGBUILD checks (always available even if namcap is not installed).
-    if (!pkgbuildPath.isEmpty() && QFileInfo::exists(pkgbuildPath)) {
-        QFile f(pkgbuildPath);
-        if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
-            const QString pb = QString::fromUtf8(f.readAll());
-            if (!pb.contains(QRegularExpression(R"((?m)^pkgname=)")))
-                rep.errors.append(QStringLiteral("PKGBUILD is missing pkgname="));
-            if (!pb.contains(QRegularExpression(R"((?m)^pkgver=)")))
-                rep.errors.append(QStringLiteral("PKGBUILD is missing pkgver="));
-            if (!pb.contains(QRegularExpression(R"((?m)^arch=\()")))
-                rep.errors.append(QStringLiteral("PKGBUILD is missing arch=()"));
-            if (!pb.contains(QRegularExpression(R"((?m)^package\(\))")))
-                rep.errors.append(QStringLiteral("PKGBUILD is missing package() function"));
-            if (pb.contains("%%U") || pb.contains("%%F"))
-                rep.warnings.append(QStringLiteral("Found double '%%U'/'%%F' placeholder in PKGBUILD (should be single '%U'/'%F')"));
-            if (pb.contains("sha256sums=('SKIP')"))
-                rep.warnings.append(QStringLiteral("sha256sums uses 'SKIP' (Parcel replaces this with a real SHA-256 when exporting for AUR)"));
-            if (!pb.contains(QRegularExpression(R"((?m)^depends=\()")))
-                rep.info.append(QStringLiteral("No explicit depends=() array declared"));
-            if (!pb.contains(QRegularExpression(R"((?m)^url='https?://)")))
-                rep.info.append(QStringLiteral("Homepage url= is empty (recommended before publishing to the AUR)"));
-            if (!pb.contains("# Maintainer:"))
-                rep.info.append(QStringLiteral("No '# Maintainer:' header yet (added automatically when exporting/publishing to AUR)"));
-        }
-    }
-
-    // 2. Run Arch's official namcap linter if installed.
-    const QString namcap = QStandardPaths::findExecutable("namcap");
-    rep.namcapAvailable = !namcap.isEmpty();
-    if (!namcap.isEmpty()) {
-        QStringList targets;
-        if (!pkgbuildPath.isEmpty() && QFileInfo::exists(pkgbuildPath))
-            targets.append(pkgbuildPath);
-        if (!builtPkgPath.isEmpty() && QFileInfo::exists(builtPkgPath))
-            targets.append(builtPkgPath);
-        if (!targets.isEmpty()) {
-            QProcess proc;
-            proc.setProcessChannelMode(QProcess::MergedChannels);
-            proc.start(namcap, targets);
-            if (proc.waitForFinished(20000)) {
-                const QString out = QString::fromUtf8(proc.readAllStandardOutput()).trimmed();
-                if (!out.isEmpty()) {
-                    for (const QString &line : out.split('\n', Qt::SkipEmptyParts)) {
-                        const QString trimmed = line.trimmed();
-                        rawLines.append(trimmed);
-                        if (trimmed.contains(" E: "))
-                            rep.errors.append(trimmed);
-                        else if (trimmed.contains(" W: "))
-                            rep.warnings.append(trimmed);
-                        else
-                            rep.info.append(trimmed);
-                    }
-                }
-            }
-        }
-    } else {
-        rep.info.append(QStringLiteral("Tip: install 'namcap' from Arch repos (search 'namcap' in Parcel) for deeper ELF/packaging linting."));
-    }
-
-    rep.rawOutput = rawLines.isEmpty()
-                        ? (rep.errors + rep.warnings + rep.info).join('\n')
-                        : rawLines.join('\n');
-    rep.ok = rep.errors.isEmpty();
-    return rep;
-}
-
 void cleanupUserIcons(const QString &slug, const QString &homeDir, const LogCallback &onLog) {
     if (slug.isEmpty())
         return;
@@ -2697,22 +2752,26 @@ QStringList uninstallLocalOptDir(const QString &slug,
 
     if (!targetDir.isEmpty()) {
         if (QDir(targetDir).exists()) {
-            QDir debApps(targetDir + "/usr/share/applications");
-            if (debApps.exists()) {
-                for (const QFileInfo &df : debApps.entryInfoList({"*.desktop"}, QDir::Files))
-                    extraDesktopNames.append(df.fileName());
+            for (const QString &appsSub : {QStringLiteral("/usr/share/applications"), QStringLiteral("/share/applications")}) {
+                QDir subApps(targetDir + appsSub);
+                if (subApps.exists()) {
+                    for (const QFileInfo &df : subApps.entryInfoList({"*.desktop"}, QDir::Files))
+                        extraDesktopNames.append(df.fileName());
+                }
             }
 
-            const QString debIcons = targetDir + "/usr/share/icons";
-            if (QDir(debIcons).exists() && QDir(iconsRoot).exists()) {
-                QDirIterator it(debIcons, QDir::Files, QDirIterator::Subdirectories);
-                while (it.hasNext()) {
-                    it.next();
-                    const QString rel = QDir(debIcons).relativeFilePath(it.filePath());
-                    const QString userIcon = QDir(iconsRoot).filePath(rel);
-                    if (QFileInfo::exists(userIcon) && isStrictlyWithin(userIcon, iconsRoot)) {
-                        if (QFile::remove(userIcon) && onLog)
-                            onLog("Removed icon: " + userIcon + "\n");
+            for (const QString &iconsSub : {QStringLiteral("/usr/share/icons"), QStringLiteral("/share/icons")}) {
+                const QString pkgIcons = targetDir + iconsSub;
+                if (QDir(pkgIcons).exists() && QDir(iconsRoot).exists()) {
+                    QDirIterator it(pkgIcons, QDir::Files, QDirIterator::Subdirectories);
+                    while (it.hasNext()) {
+                        it.next();
+                        const QString rel = QDir(pkgIcons).relativeFilePath(it.filePath());
+                        const QString userIcon = QDir(iconsRoot).filePath(rel);
+                        if (QFileInfo::exists(userIcon) && isStrictlyWithin(userIcon, iconsRoot)) {
+                            if (QFile::remove(userIcon) && onLog)
+                                onLog("Removed icon: " + userIcon + "\n");
+                        }
                     }
                 }
             }

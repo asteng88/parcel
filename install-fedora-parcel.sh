@@ -43,7 +43,6 @@ sudo "$DNF" install -y \
     make \
     qt6-qtbase-devel \
     qt6-qtdeclarative-devel \
-    qt6-qtwayland \
     rpm-build \
     desktop-file-utils \
     bsdtar

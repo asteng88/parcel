@@ -38,6 +38,9 @@ QVariantMap SearchResult::toVariantMap() const {
         {"installable", installable},
         {"unavailableReason", unavailableReason},
         {"installScore", installScore},
+        {"category", category},
+        {"categoryLabel", categoryLabel},
+        {"bestMatch", bestMatch},
     };
 }
 
@@ -187,6 +190,9 @@ QString classifyFilename(const QString &fileName) {
     if (lower.endsWith(".rpm"))
         return QStringLiteral("rpm");
 
+    if (lower.endsWith(".flatpak"))
+        return QStringLiteral("flatpakbundle");
+
     if (lower.endsWith(".flatpakref"))
         return QStringLiteral("flatpakref");
 
@@ -227,7 +233,7 @@ bool isLinuxAssetName(const QString &fileName, const QString &arch) {
             return false;
     }
 
-    if (kind == "pkg" || kind == "appimage" || kind == "deb" || kind == "rpm" || kind == "flatpakref")
+    if (kind == "pkg" || kind == "appimage" || kind == "deb" || kind == "rpm" || kind == "flatpakbundle" || kind == "flatpakref")
         return true;
 
     // For archives / scripts, exclude source tarballs and require Linux or matching arch hints.
@@ -253,6 +259,7 @@ int assetRank(const QString &kind, const QString &fileName, const QString &arch,
     int base = 10;
     if (kind == "rpm") base = 100;
     else if (kind == "appimage") base = 92;
+    else if (kind == "flatpakbundle") base = 84;
     else if (kind == "flatpakref") base = 82;
     else if (kind == "archive") base = 70;
     else if (kind == "deb") base = 64;
@@ -638,133 +645,6 @@ QVector<FirmwareDevice> parseFwupdUpdatesJson(const QByteArray &json, QString *e
     return updates;
 }
 
-QVector<SearchResult> parsePacmanSearch(const QString &output) {
-    QVector<SearchResult> results;
-    const QStringList lines = output.split('\n');
-    // Header line: "extra/jq 1.8.2-1 [installed]" or "omarchy/foo 1.0-1 (group) [installed: 0.9-1]"
-    static const QRegularExpression headerRe(R"(^([^/\s]+)/([^\s]+)\s+([^\s]+)(.*)$)");
-
-    for (int i = 0; i < lines.size(); ++i) {
-        const QString &line = lines[i];
-        if (line.isEmpty() || line.startsWith(' ') || line.startsWith('\t'))
-            continue;
-        const auto match = headerRe.match(line);
-        if (!match.hasMatch())
-            continue;
-
-        SearchResult item;
-        item.source = "repo";
-        item.kind = "repo";
-        item.repository = match.captured(1);
-        item.name = match.captured(2);
-        item.displayName = item.name;
-        item.packageId = item.name;
-        item.id = "repo:" + item.name;
-        item.version = match.captured(3);
-        item.arch = hostArch();
-        const QString rest = match.captured(4);
-        item.installedOnSystem = rest.contains("[installed");
-
-        if (i + 1 < lines.size() && (lines[i + 1].startsWith(' ') || lines[i + 1].startsWith('\t'))) {
-            item.description = lines[i + 1].trimmed();
-            ++i;
-        }
-        results.append(item);
-    }
-    return results;
-}
-
-QVector<SearchResult> parseAurSearchJson(const QByteArray &json, QString *error) {
-    QVector<SearchResult> results;
-    QJsonParseError parseError;
-    const QJsonDocument doc = QJsonDocument::fromJson(json, &parseError);
-    if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
-        if (error)
-            *error = "Invalid AUR response";
-        return results;
-    }
-
-    const QJsonObject root = doc.object();
-    if (root.value("type").toString() == "error") {
-        if (error)
-            *error = root.value("error").toString("AUR search error");
-        return results;
-    }
-
-    const QJsonArray arr = root.value("results").toArray();
-    struct Scored {
-        SearchResult item;
-        double popularity = 0.0;
-    };
-    QVector<Scored> scored;
-    scored.reserve(arr.size());
-
-    for (const auto &val : arr) {
-        if (!val.isObject())
-            continue;
-        const QJsonObject obj = val.toObject();
-        SearchResult item;
-        item.source = "aur";
-        item.kind = "aur";
-        item.repository = "aur";
-        item.name = obj.value("Name").toString();
-        item.displayName = item.name;
-        item.packageId = obj.value("PackageBase").toString(item.name);
-        item.id = "aur:" + item.name;
-        item.version = obj.value("Version").toString();
-        item.description = obj.value("Description").toString();
-        item.url = obj.value("URL").toString();
-        if (item.url.isEmpty())
-            item.url = "https://aur.archlinux.org/packages/" + item.name;
-        item.maintainer = obj.value("Maintainer").toString();
-        item.votesOrStars = obj.value("NumVotes").toInt();
-        item.arch = hostArch();
-        item.outOfDate = !obj.value("OutOfDate").isNull() && obj.value("OutOfDate").toInt() > 0;
-        if (!item.name.isEmpty())
-            scored.append({item, obj.value("Popularity").toDouble()});
-    }
-
-    std::sort(scored.begin(), scored.end(), [](const Scored &a, const Scored &b) {
-        if (a.popularity != b.popularity)
-            return a.popularity > b.popularity;
-        return a.item.votesOrStars > b.item.votesOrStars;
-    });
-
-    const int limit = std::min<int>(scored.size(), 40);
-    results.reserve(limit);
-    for (int i = 0; i < limit; ++i)
-        results.append(scored[i].item);
-    return results;
-}
-
-QHash<QString, QString> parseAurInfoVersions(const QByteArray &json, QString *error) {
-    QHash<QString, QString> versions;
-    QJsonParseError parseError;
-    const QJsonDocument doc = QJsonDocument::fromJson(json, &parseError);
-    if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
-        if (error)
-            *error = "Invalid AUR info response";
-        return versions;
-    }
-
-    const QJsonObject root = doc.object();
-    if (root.value("type").toString() == "error") {
-        if (error)
-            *error = root.value("error").toString("AUR info error");
-        return versions;
-    }
-
-    const QJsonArray arr = root.value("results").toArray();
-    for (const auto &val : arr) {
-        const QJsonObject obj = val.toObject();
-        const QString name = obj.value("Name").toString();
-        const QString version = obj.value("Version").toString();
-        if (!name.isEmpty() && !version.isEmpty())
-            versions.insert(name, version);
-    }
-    return versions;
-}
-
 QVector<SearchResult> parseFlathubSearchJson(const QByteArray &json, const QString &arch, QString *error) {
     QVector<SearchResult> results;
     QJsonParseError parseError;
@@ -1053,9 +933,18 @@ QVector<SearchResult> parseGithubReleaseAssets(const QByteArray &json,
         return a.rank > b.rank;
     });
 
-    const int limit = std::min<int>(matched.size(), 3);
-    for (int i = 0; i < limit; ++i)
-        results.append(matched[i].item);
+    // Keep the best compatible asset per distinct package format (e.g. .rpm, .flatpak, .AppImage, .deb) up to 4.
+    QSet<QString> seenKinds;
+    for (auto &entry : matched) {
+        if (seenKinds.contains(entry.item.kind))
+            continue;
+        seenKinds.insert(entry.item.kind);
+        if (!results.isEmpty())
+            entry.item.id = "github:" + fullName.toLower() + ":" + entry.item.kind;
+        results.append(entry.item);
+        if (results.size() >= 4)
+            break;
+    }
     return results;
 }
 
@@ -1140,39 +1029,36 @@ QVector<SearchResult> parseWebpageLinuxDownloads(const QString &html, const QStr
     QVector<Ranked> found;
     QSet<QString> seen;
 
-    auto it = anchorRe.globalMatch(html);
-    while (it.hasNext()) {
-        const auto m = it.next();
-        QString rawHref = m.captured(1);
-        if (rawHref.isEmpty()) rawHref = m.captured(2);
-        if (rawHref.isEmpty()) rawHref = m.captured(3);
-        rawHref = decodeHtmlEntities(rawHref.trimmed());
-        if (rawHref.isEmpty() || rawHref.startsWith('#') || rawHref.startsWith("javascript:", Qt::CaseInsensitive))
-            continue;
-
-        const QUrl resolved = base.resolved(QUrl(rawHref));
+    auto addCandidate = [&](const QUrl &resolved, const QString &linkText) {
         const QString fullUrl = resolved.toString();
         if ((!fullUrl.startsWith("http://") && !fullUrl.startsWith("https://")) || seen.contains(fullUrl))
-            continue;
+            return;
 
         const QString filename = QUrl::fromPercentEncoding(QFileInfo(resolved.path()).fileName().toUtf8());
         if (filename.isEmpty())
-            continue;
+            return;
         const QString kind = classifyFilename(filename);
-        if (kind.isEmpty())
-            continue;
+        if (kind.isEmpty() || kind == "pkg")
+            return;
 
-        const QString linkText = stripHtmlTags(m.captured(4));
+        const QString lowerName = filename.toLower();
+        for (const QString &bad : wrongArchTokens(targetArch)) {
+            if (lowerName.contains(bad))
+                return;
+        }
+
         if (!isLinuxAssetName(filename, targetArch)) {
             const QString combined = (filename + " " + linkText).toLower();
             const bool hasHint = combined.contains("linux") || combined.contains("arch") ||
-                                 combined.contains("ubuntu") || combined.contains("debian") ||
-                                 combined.contains("deb") || combined.contains("appimage");
+                                 combined.contains("fedora") || combined.contains("ubuntu") ||
+                                 combined.contains("debian") || combined.contains("deb") ||
+                                 combined.contains("rpm") || combined.contains("flatpak") ||
+                                 combined.contains("appimage");
             const bool hasBad = combined.contains("windows") || combined.contains("macos") ||
                                 combined.contains("darwin") || combined.contains(".exe") ||
                                 combined.contains(".dmg") || combined.contains(".msi");
             if (!hasHint || hasBad)
-                continue;
+                return;
         }
 
         seen.insert(fullUrl);
@@ -1191,6 +1077,29 @@ QVector<SearchResult> parseWebpageLinuxDownloads(const QString &html, const QStr
         item.arch = targetArch;
         item.id = "web:" + fullUrl;
         found.append({assetRank(kind, filename, targetArch), item});
+    };
+
+    auto it = anchorRe.globalMatch(html);
+    while (it.hasNext()) {
+        const auto m = it.next();
+        QString rawHref = m.captured(1);
+        if (rawHref.isEmpty()) rawHref = m.captured(2);
+        if (rawHref.isEmpty()) rawHref = m.captured(3);
+        rawHref = decodeHtmlEntities(rawHref.trimmed());
+        if (rawHref.isEmpty() || rawHref.startsWith('#') || rawHref.startsWith("javascript:", Qt::CaseInsensitive))
+            continue;
+        addCandidate(base.resolved(QUrl(rawHref)), stripHtmlTags(m.captured(4)));
+    }
+
+    // Also detect direct Linux package URLs embedded in plain text, code blocks, or JSON/SPA payloads
+    // (e.g. `flatpak install https://site/app.flatpakref` or Next.js download manifests).
+    static const QRegularExpression rawPkgUrlRe(
+        R"re(https?://[^\s"'<>\\`]+?\.(?:rpm|flatpak|flatpakref|AppImage|appimage|deb|tar\.gz|tar\.xz|tar\.bz2|tar\.zst|tgz|txz|zip)(?=["'\s<>\\`)]|$))re",
+        QRegularExpression::CaseInsensitiveOption);
+    auto rawIt = rawPkgUrlRe.globalMatch(html);
+    while (rawIt.hasNext()) {
+        const QString rawUrl = decodeHtmlEntities(rawIt.next().captured(0).trimmed());
+        addCandidate(QUrl(rawUrl), {});
     }
 
     std::sort(found.begin(), found.end(), [](const Ranked &a, const Ranked &b) {
@@ -1201,6 +1110,101 @@ QVector<SearchResult> parseWebpageLinuxDownloads(const QString &html, const QStr
     for (int i = 0; i < n; ++i)
         results.append(found[i].item);
     return results;
+}
+
+QStringList extractSubpageDownloadLinks(const QString &html, const QString &baseUrl, int limit) {
+    QStringList out;
+    const QUrl base(baseUrl);
+    if (!base.isValid() || base.host().isEmpty())
+        return out;
+
+    const QString baseHost = base.host().toLower();
+    const QString baseNormalized = base.toString(QUrl::RemoveFragment | QUrl::StripTrailingSlash);
+
+    static const QRegularExpression anchorRe(
+        R"re(<a\b[^>]*\bhref\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))[^>]*>(.*?)</a>)re",
+        QRegularExpression::DotMatchesEverythingOption | QRegularExpression::CaseInsensitiveOption);
+
+    QVector<QPair<int, QString>> candidates;
+    QSet<QString> seen;
+    seen.insert(baseNormalized);
+
+    auto it = anchorRe.globalMatch(html);
+    while (it.hasNext()) {
+        const auto m = it.next();
+        QString rawHref = m.captured(1);
+        if (rawHref.isEmpty()) rawHref = m.captured(2);
+        if (rawHref.isEmpty()) rawHref = m.captured(3);
+        rawHref = decodeHtmlEntities(rawHref.trimmed());
+        if (rawHref.isEmpty() || rawHref.startsWith('#') || rawHref.startsWith("javascript:", Qt::CaseInsensitive) ||
+            rawHref.startsWith("mailto:", Qt::CaseInsensitive))
+            continue;
+
+        const QUrl resolved = base.resolved(QUrl(rawHref));
+        if ((resolved.scheme() != "http" && resolved.scheme() != "https") || resolved.host().isEmpty())
+            continue;
+
+        const QString rHost = resolved.host().toLower();
+        // Stay on the same site (or subdomain of the same root domain).
+        const bool sameSite = (rHost == baseHost) ||
+                              rHost.endsWith("." + baseHost) ||
+                              baseHost.endsWith("." + rHost);
+        if (!sameSite)
+            continue;
+
+        const QString cleanUrl = resolved.toString(QUrl::RemoveFragment | QUrl::StripTrailingSlash);
+        if (seen.contains(cleanUrl))
+            continue;
+
+        // Skip direct binary files (already handled by parseWebpageLinuxDownloads).
+        const QString fname = QFileInfo(resolved.path()).fileName();
+        if (!fname.isEmpty() && !classifyFilename(fname).isEmpty())
+            continue;
+
+        const QString pathLow = resolved.path().toLower();
+        const QString textLow = stripHtmlTags(m.captured(4)).toLower();
+
+        int score = 0;
+        if (pathLow == "/download" || pathLow == "/downloads") score += 100;
+        else if (pathLow.contains("/download")) score += 85;
+        if (pathLow == "/linux" || pathLow.endsWith("/linux") || pathLow.contains("/linux/")) score += 90;
+        if (pathLow.contains("/install") || pathLow.contains("/get") || pathLow.contains("/releases")) score += 60;
+        if (textLow.contains("download")) score += 40;
+        if (textLow.contains("linux") || textLow.contains("flatpak") || textLow.contains("rpm") || textLow.contains("appimage")) score += 45;
+
+        if (score >= 60) {
+            seen.insert(cleanUrl);
+            candidates.append({score, cleanUrl});
+        }
+    }
+
+    std::sort(candidates.begin(), candidates.end(), [](const auto &a, const auto &b) {
+        return a.first > b.first;
+    });
+
+    const int n = std::min<int>(candidates.size(), limit);
+    for (int i = 0; i < n; ++i)
+        out.append(candidates[i].second);
+    return out;
+}
+
+QString parseDirectWebUrl(const QString &input) {
+    const QString s = input.trimmed();
+    if (s.isEmpty() || s.contains(' ') || !parseGithubRepoReference(s).isEmpty())
+        return {};
+    if (s.startsWith("http://", Qt::CaseInsensitive) || s.startsWith("https://", Qt::CaseInsensitive)) {
+        const QUrl u(s);
+        if (u.isValid() && !u.host().isEmpty() && u.host().contains('.'))
+            return u.toString();
+        return {};
+    }
+    // Bare domain like "getartcraft.com" or "getartcraft.com/download"
+    static const QRegularExpression domainRe(
+        R"(^([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+(?:com|org|net|io|dev|app|gg|sh|me|co|edu|gov|info|xyz|ai|tech|software|linux|wiki|page|site)(?:/[^\s]*)?$)",
+        QRegularExpression::CaseInsensitiveOption);
+    if (domainRe.match(s).hasMatch())
+        return QStringLiteral("https://") + s;
+    return {};
 }
 
 ElectronManifestInfo parseElectronUpdateManifest(const QString &text,
@@ -1325,28 +1329,6 @@ ManualOnlineSource parseManualOnlineSource(const QString &rawInput) {
         return out;
     }
 
-    if (raw.startsWith("aur:", Qt::CaseInsensitive)) {
-        QString pkg = raw.mid(4).trimmed();
-        while (pkg.startsWith('/')) pkg.remove(0, 1);
-        while (pkg.endsWith('/')) pkg.chop(1);
-        if (!pkg.isEmpty()) {
-            out.valid = true;
-            out.aurPkgbase = pkg;
-            out.sourceLabel = QString("AUR (%1)").arg(pkg);
-            return out;
-        }
-    }
-
-    static const QRegularExpression aurUrlRe(
-        R"(^https?://aur\.archlinux\.org/packages/([A-Za-z0-9@._+-]+)/?$)",
-        QRegularExpression::CaseInsensitiveOption);
-    if (auto m = aurUrlRe.match(raw); m.hasMatch()) {
-        out.valid = true;
-        out.aurPkgbase = m.captured(1);
-        out.sourceLabel = QString("AUR (%1)").arg(out.aurPkgbase);
-        return out;
-    }
-
     const QString gh = parseGithubRepoReference(raw);
     if (!gh.isEmpty()) {
         out.valid = true;
@@ -1363,31 +1345,8 @@ ManualOnlineSource parseManualOnlineSource(const QString &rawInput) {
         return out;
     }
 
-    out.error = QStringLiteral("Enter a valid https:// URL, GitHub 'owner/repo', 'aur:package-name', or leave blank for auto-detection.");
+    out.error = QStringLiteral("Enter a valid https:// URL, GitHub 'owner/repo', or leave blank for auto-detection.");
     return out;
-}
-
-QHash<QString, QString> parseCheckupdatesOutput(const QString &output) {
-    QHash<QString, QString> updates;
-    const QStringList lines = output.split('\n', Qt::SkipEmptyParts);
-    static const QRegularExpression re(R"(^([^\s]+)\s+([^\s]+)\s+->\s+([^\s]+)$)");
-    for (const QString &line : lines) {
-        const auto match = re.match(line.trimmed());
-        if (match.hasMatch())
-            updates.insert(match.captured(1), match.captured(3));
-    }
-    return updates;
-}
-
-QHash<QString, QString> parsePacmanInstalled(const QString &output) {
-    QHash<QString, QString> installed;
-    const QStringList lines = output.split('\n', Qt::SkipEmptyParts);
-    for (const QString &line : lines) {
-        const int sep = line.indexOf(' ');
-        if (sep > 0)
-            installed.insert(line.left(sep), line.mid(sep + 1).trimmed());
-    }
-    return installed;
 }
 
 namespace {
@@ -1646,37 +1605,6 @@ OperationProgressUpdate parseOperationProgress(const QString &rawLine, bool isBu
     }
 
     if (isBuild) {
-        if (line.startsWith(":: Checking for conflicts") || line.startsWith(":: Checking for inner conflicts"))
-            return make(0.05, "Checking for conflicts…");
-        if (line.contains("PKGBUILD up to date") || line.contains("Downloaded PKGBUILD") || line.contains("Downloading PKGBUILD"))
-            return make(0.10, "Fetching PKGBUILD…");
-        if (line.startsWith("==> Making package:"))
-            return make(0.22, "Making package…");
-        if (line.startsWith("==> Checking runtime dependencies"))
-            return make(0.25, "Checking runtime dependencies…");
-        if (line.startsWith("==> Checking buildtime dependencies"))
-            return make(0.28, "Checking build dependencies…");
-        if (line.startsWith("==> Retrieving sources"))
-            return make(0.32, "Downloading sources…");
-        if (line.startsWith("==> Validating source files"))
-            return make(0.38, "Validating source files…");
-        if (line.startsWith("==> Extracting sources"))
-            return make(0.42, "Extracting sources…");
-        if (line.startsWith("==> Starting prepare()"))
-            return make(0.46, "Preparing sources…");
-        if (line.startsWith("==> Starting build()"))
-            return make(0.50, "Building from source…");
-        if (line.startsWith("==> Entering fakeroot environment"))
-            return make(0.78, "Packaging…");
-        if (line.startsWith("==> Starting package()"))
-            return make(0.80, "Packaging…");
-        if (line.startsWith("==> Tidying install"))
-            return make(0.83, "Tidying install…");
-        if (line.startsWith("==> Creating package"))
-            return make(0.86, "Creating package archive…");
-        if (line.startsWith("==> Finished making:"))
-            return make(0.90, "Installing built package…");
-
         if (auto m = ninjaStepRe.match(line); m.hasMatch()) {
             const int cur = m.captured(1).toInt();
             const int tot = m.captured(2).toInt();
@@ -1697,81 +1625,27 @@ OperationProgressUpdate parseOperationProgress(const QString &rawLine, bool isBu
                                     : (currentProgress < 0.50 ? 0.52 : std::min(0.76, currentProgress + 0.002));
             return make(next, verb + " " + target);
         }
-
-        const bool finalInstall = currentProgress >= 0.88;
-        if (line.startsWith("resolving dependencies"))
-            return make(finalInstall ? 0.91 : 0.12, "Resolving dependencies…");
-        if (line.startsWith(":: Retrieving packages"))
-            return make(finalInstall ? 0.92 : 0.14, finalInstall ? "Retrieving packages…" : "Downloading dependencies…");
-        if (line.startsWith("loading package files"))
-            return make(finalInstall ? 0.92 : 0.16, "Loading package files…");
-        if (line.startsWith("checking for file conflicts"))
-            return make(finalInstall ? 0.93 : 0.17, "Checking for file conflicts…");
-        if (line.startsWith(":: Processing package changes"))
-            return make(finalInstall ? 0.94 : 0.18, finalInstall ? "Installing package…" : "Installing dependencies…");
-        if (line.startsWith(":: Running post-transaction hooks"))
-            return make(finalInstall ? 0.97 : 0.20, "Running post-transaction hooks…");
-        if (auto m = stepCountRe.match(line); m.hasMatch()) {
-            const int cur = m.captured(1).toInt();
-            const int tot = m.captured(2).toInt();
-            if (tot > 0 && cur >= 0 && cur <= tot) {
-                const double frac = static_cast<double>(cur) / static_cast<double>(tot);
-                const QString rest = m.captured(3).trimmed();
-                if (finalInstall) {
-                    const double base = currentProgress >= 0.97 ? 0.97 : 0.94;
-                    const double span = currentProgress >= 0.97 ? 0.02 : 0.03;
-                    return make(base + span * frac, QString("(%1/%2) %3").arg(cur).arg(tot).arg(rest));
-                }
-                return make(0.18 + 0.03 * frac, QString("(%1/%2) %3").arg(cur).arg(tot).arg(rest));
-            }
-        }
         return {};
     }
 
-    // Repo pacman / flatpak install / update / uninstall
-    if (line.startsWith(":: Synchronizing package databases"))
-        return make(0.05, "Synchronizing package databases…");
-    if (line.startsWith("resolving dependencies"))
-        return make(0.10, "Resolving dependencies…");
-    if (line.startsWith("looking for conflicting packages"))
-        return make(0.15, "Checking for conflicts…");
-    if (line.startsWith(":: Retrieving packages"))
-        return make(0.20, "Downloading packages…");
+    // DNF / Flatpak percentage progress lines
     if (auto m = totalDownloadRe.match(line); m.hasMatch()) {
         const int pct = std::clamp(m.captured(3).toInt(), 0, 100);
         return make(0.20 + 0.35 * (pct / 100.0),
                     QString("Downloading packages (%1/%2)…").arg(m.captured(1), m.captured(2)));
     }
-    if (currentProgress >= 0.19 && currentProgress < 0.56) {
-        if (auto m = trailingPctRe.match(line); m.hasMatch()) {
-            const int pct = std::clamp(m.captured(1).toInt(), 0, 100);
-            const QString pkg = line.section(' ', 0, 0);
-            if (!pkg.isEmpty())
-                return make(0.20 + 0.35 * (pct / 100.0), QString("Downloading %1 (%2%)").arg(pkg).arg(pct));
-        }
+    if (auto m = trailingPctRe.match(line); m.hasMatch()) {
+        const int pct = std::clamp(m.captured(1).toInt(), 0, 100);
+        const QString pkg = line.section(' ', 0, 0);
+        if (!pkg.isEmpty())
+            return make(0.20 + 0.55 * (pct / 100.0), QString("Downloading %1 (%2%)").arg(pkg).arg(pct));
     }
-    if (line.startsWith("checking keys in keyring"))
-        return make(0.58, "Checking keyring…");
-    if (line.startsWith("checking package integrity"))
-        return make(0.62, "Verifying package integrity…");
-    if (line.startsWith("loading package files"))
-        return make(0.68, "Loading package files…");
-    if (line.startsWith("checking for file conflicts"))
-        return make(0.73, "Checking for file conflicts…");
-    if (line.startsWith("checking available disk space"))
-        return make(0.77, "Checking disk space…");
-    if (line.startsWith(":: Processing package changes"))
-        return make(0.80, "Applying package changes…");
-    if (line.startsWith(":: Running post-transaction hooks"))
-        return make(0.95, "Running post-transaction hooks…");
     if (auto m = stepCountRe.match(line); m.hasMatch()) {
         const int cur = m.captured(1).toInt();
         const int tot = m.captured(2).toInt();
         if (tot > 0 && cur >= 0 && cur <= tot) {
             const double frac = static_cast<double>(cur) / static_cast<double>(tot);
             const QString rest = m.captured(3).trimmed();
-            if (currentProgress >= 0.94)
-                return make(0.95 + 0.04 * frac, QString("(%1/%2) %3").arg(cur).arg(tot).arg(rest));
             return make(0.80 + 0.14 * frac, QString("(%1/%2) %3").arg(cur).arg(tot).arg(rest));
         }
     }
@@ -1923,6 +1797,32 @@ LocalPackageInfo parseLocalPackageFile(const QString &filePath) {
         return info;
     }
 
+    if (kind == "flatpakbundle") {
+        QString stem = fileName.left(fileName.size() - 8);
+        if (stem.isEmpty())
+            return info;
+        // Strip trailing architecture tokens like -x86_64 or _amd64 before parsing app ID / version.
+        static const QRegularExpression archTailRe(R"([-_](?:x86_64|amd64|x64|aarch64|arm64)$)", QRegularExpression::CaseInsensitiveOption);
+        stem.remove(archTailRe);
+        // Check if stem begins with a reverse-DNS Flatpak app ID (e.g. org.example.SuperApp-2.4.1 or org.example.SuperApp).
+        static const QRegularExpression rdnsWithVerRe(R"(^([A-Za-z0-9_]+(?:\.[A-Za-z0-9_-]+)+?)[-_]v?([0-9][A-Za-z0-9._+-]*)$)");
+        static const QRegularExpression rdnsOnlyRe(R"(^([A-Za-z0-9_]+(?:\.[A-Za-z0-9_-]+){2,})$)");
+        if (const auto mv = rdnsWithVerRe.match(stem); mv.hasMatch() && mv.captured(1).count('.') >= 2) {
+            info.name = mv.captured(1);
+            info.displayName = mv.captured(1);
+            info.version = mv.captured(2);
+        } else if (const auto mo = rdnsOnlyRe.match(stem); mo.hasMatch()) {
+            info.name = mo.captured(1);
+            info.displayName = mo.captured(1);
+        } else {
+            parseStemNameAndVersion(stem, info.displayName, info.name, info.version);
+        }
+        info.valid = true;
+        info.kind = "flatpakbundle";
+        info.id = "flatpak:" + info.name;
+        return info;
+    }
+
     if (kind == "flatpakref") {
         const QString stem = fileName.left(fileName.size() - 11);
         const QString slug = sanitizeSlug(stem);
@@ -1946,6 +1846,185 @@ LocalPackageInfo parseLocalPackageFile(const QString &filePath) {
     return info;
 }
 
+QString classifySearchCategory(const SearchResult &item) {
+    if (!item.installable)
+        return QStringLiteral("unavailable");
+    if (item.source == "local")
+        return QStringLiteral("downloads");
+    const QString k = item.kind.isEmpty() ? item.source : item.kind;
+    if (item.source == "repo" || item.source == "copr" || k == "rpm")
+        return QStringLiteral("native");
+    if (item.source == "flatpak" || k == "flatpak" || k == "flatpakbundle" || k == "flatpakref")
+        return QStringLiteral("flatpak");
+    if (k == "webpage")
+        return QStringLiteral("websites");
+    return QStringLiteral("portable");
+}
+
+QString searchCategoryLabel(const QString &category) {
+    if (category == "downloads") return QStringLiteral("In Your Downloads");
+    if (category == "native") return QStringLiteral("Native Fedora (RPM & COPR)");
+    if (category == "flatpak") return QStringLiteral("Flatpak & Flathub");
+    if (category == "portable") return QStringLiteral("AppImage, .deb & Archives");
+    if (category == "websites") return QStringLiteral("Websites & Download Pages");
+    if (category == "unavailable") return QStringLiteral("Unavailable");
+    return QStringLiteral("All Results");
+}
+
+int searchCategoryOrder(const QString &category) {
+    if (category == "downloads") return 0;
+    if (category == "native") return 1;
+    if (category == "flatpak") return 2;
+    if (category == "portable") return 3;
+    if (category == "websites") return 4;
+    if (category == "unavailable") return 5;
+    return 6;
+}
+
+bool isSearchResultRelevant(const SearchResult &item, const QString &query) {
+    const QString trimmed = query.trimmed().toLower();
+    if (trimmed.isEmpty())
+        return true;
+    if (!parseGithubRepoReference(trimmed).isEmpty() || !parseDirectWebUrl(trimmed).isEmpty())
+        return true;
+    if (item.source == "local")
+        return true;
+
+    static const QSet<QString> kStopWords = {
+        "the", "for", "and", "linux", "fedora", "app", "apps", "download", "install", "installer", "package"
+    };
+    const QStringList rawTokens = trimmed.split(QRegularExpression(R"([\s/_]+)"), Qt::SkipEmptyParts);
+    QStringList tokens;
+    for (const QString &t : rawTokens) {
+        if (t.size() >= 2 && !kStopWords.contains(t))
+            tokens.append(t);
+    }
+    if (tokens.isEmpty())
+        tokens = rawTokens;
+    if (tokens.isEmpty())
+        return true;
+
+    auto containsAll = [&](const QString &hay) {
+        for (const QString &t : tokens) {
+            if (!hay.contains(t))
+                return false;
+        }
+        return true;
+    };
+    auto containsAny = [&](const QString &hay) {
+        for (const QString &t : tokens) {
+            if (hay.contains(t))
+                return true;
+        }
+        return false;
+    };
+
+    const QString lname = item.name.toLower();
+    const QString ldisp = item.displayName.toLower();
+    const QString lpkg = item.packageId.toLower();
+    const QString lrepo = item.repository.toLower();
+    const QString ldesc = item.description.toLower();
+    const QString lasset = item.assetName.toLower();
+    const QUrl parsedUrl(item.url);
+    const QString lhost = parsedUrl.host().toLower();
+    const QString lpath = parsedUrl.path().toLower();
+
+    const QString primaryFields = lname + " " + ldisp + " " + lpkg + " " + lrepo + " " + lasset + " " + lhost;
+    const QString allFields = primaryFields + " " + lpath + " " + ldesc;
+
+    if (item.source == "repo") {
+        // Filter out -devel / -debuginfo / -doc / -static subpackages unless the user asked for them.
+        static const QStringList kDevSuffixes = {
+            "-devel", "-debuginfo", "-debugsource", "-static", "-doc", "-docs", "-headers", "-tests", "-testdata"
+        };
+        for (const QString &suf : kDevSuffixes) {
+            const QString sufWord = suf.mid(1);
+            if (lname.endsWith(suf) && !trimmed.contains(sufWord) && !trimmed.contains("lib"))
+                return false;
+        }
+        return containsAny(allFields);
+    }
+
+    if (item.source == "copr") {
+        if (!containsAll(allFields))
+            return false;
+        // Reject unrelated generic personal COPR buckets (e.g. "user/copr", "user/My-Apps") unless their project name matches.
+        if (!containsAny(lname + " " + ldisp + " " + lrepo)) {
+            if (lname == "copr" || lname.endsWith("-apps") || lname.endsWith("_apps"))
+                return false;
+        }
+        return true;
+    }
+
+    if (item.source == "flatpak") {
+        if (!containsAll(allFields))
+            return false;
+        if (containsAny(lname + " " + ldisp + " " + lpkg))
+            return true;
+        // Description-only Flathub hit must contain the exact query as a word boundary (prevents fuzzy category noise).
+        const QRegularExpression wordRe("\\b" + QRegularExpression::escape(trimmed) + "\\b");
+        return wordRe.match(ldesc).hasMatch();
+    }
+
+    if (item.source == "github") {
+        static const QStringList kNonAppSuffixes = {
+            "-skills", "-skill", "-mcp", "-android", "-ios", "-docs", "-doc", "-website",
+            "-theme", "-themes", "-icons", "-dotfiles", "-nix", "-helm", "-action", "-actions",
+            "-sdk", "-types", "-templates"
+        };
+        static const QStringList kNonAppPrefixes = {
+            "nix-", "homebrew-", "scoop-", "awesome-"
+        };
+        for (const QString &suf : kNonAppSuffixes) {
+            if (lname.endsWith(suf) && !trimmed.contains(suf.mid(1)))
+                return false;
+        }
+        for (const QString &pre : kNonAppPrefixes) {
+            if (lname.startsWith(pre) && !trimmed.contains(pre.left(pre.size() - 1)))
+                return false;
+        }
+        if (!containsAll(allFields))
+            return false;
+        // Require at least one query token in repo/name OR exact query in description.
+        if (containsAny(lname + " " + ldisp + " " + lrepo))
+            return true;
+        const QRegularExpression wordRe("\\b" + QRegularExpression::escape(trimmed) + "\\b");
+        return wordRe.match(ldesc).hasMatch();
+    }
+
+    if (item.source == "web") {
+        if (item.kind != "webpage") {
+            // Direct Linux download asset extracted from a website.
+            return containsAny(allFields + " " + item.downloadUrl.toLower());
+        }
+        // Filter out generic tutorial, Q&A, blog, social, and download-aggregator domains.
+        static const QStringList kNoiseDomains = {
+            "linuxize.com", "stackoverflow.com", "stackexchange.com", "askubuntu.com",
+            "superuser.com", "reddit.com", "wikipedia.org", "youtube.com", "youtu.be",
+            "medium.com", "dev.to", "wikihow.com", "geeksforgeeks.org", "quora.com",
+            "facebook.com", "twitter.com", "x.com", "instagram.com", "linkedin.com",
+            "pinterest.com", "amazon.com", "alternativeto.net", "softpedia.com",
+            "uptodown.com", "filehippo.com", "cnet.com", "techradar.com", "itsfoss.com",
+            "omgubuntu.co.uk", "tecmint.com", "cyberciti.biz", "ostechnix.com",
+            "baeldung.com", "digitalocean.com", "howtogeek.com", "makeuseof.com", "zdnet.com"
+        };
+        for (const QString &bad : kNoiseDomains) {
+            if (lhost == bad || lhost.endsWith("." + bad))
+                return false;
+        }
+        // Reject SEO clickbait clone titles like "[OFFICIAL 2026]" or "(OFFICIAL 2026)".
+        static const QRegularExpression clickbaitRe(R"([\[\(]\s*official\s+20\d\d\s*[\]\)])", QRegularExpression::CaseInsensitiveOption);
+        if (clickbaitRe.match(item.displayName).hasMatch())
+            return false;
+        // Must match all query tokens overall AND at least one token in title, domain, or URL path.
+        if (!containsAll(allFields))
+            return false;
+        return containsAny(ldisp + " " + lhost + " " + lpath);
+    }
+
+    return true;
+}
+
 void evaluateAndRankSearchResult(SearchResult &item,
                                  const QString &query,
                                  bool hasCoprOrHelper,
@@ -1962,13 +2041,10 @@ void evaluateAndRankSearchResult(SearchResult &item,
         if (item.source == "copr" && !hasCoprOrHelper) {
             item.installable = false;
             item.unavailableReason = QStringLiteral("dnf copr plugin is not installed");
-        } else if (item.source == "aur" && !hasCoprOrHelper) {
-            item.installable = false;
-            item.unavailableReason = QStringLiteral("AUR packages require Arch Linux");
         } else if ((k == "deb" || k == "archive") && !hasBsdtar) {
             item.installable = false;
             item.unavailableReason = QStringLiteral("bsdtar is required to extract this package");
-        } else if (!checkName.isEmpty() && (k == "appimage" || k == "deb" || k == "rpm" || k == "archive" || k == "pkg")) {
+        } else if (!checkName.isEmpty() && (k == "appimage" || k == "deb" || k == "rpm" || k == "archive" || k == "pkg" || k == "flatpakbundle")) {
             const QString low = checkName.toLower();
             for (const QString &bad : wrongArchTokens(arch)) {
                 if (low.contains(bad)) {
@@ -1984,6 +2060,9 @@ void evaluateAndRankSearchResult(SearchResult &item,
         }
     }
 
+    item.category = classifySearchCategory(item);
+    item.categoryLabel = searchCategoryLabel(item.category);
+
     // 2. Compute best-first ranking score.
     // Non-installable items ALWAYS get strongly negative scores so they sort to the bottom and appear greyed out.
     if (!item.installable) {
@@ -1993,7 +2072,7 @@ void evaluateAndRankSearchResult(SearchResult &item,
 
     int score = 0;
 
-    // Source & format tier (Fedora Official Repos > RPM Fusion > COPR > Local RPM > Flathub > Local AppImage > GitHub > Web)
+    // Source & format tier (Fedora Official Repos > RPM Fusion > COPR > Local RPM > Flathub > GitHub > Web Direct > Web Page)
     if (item.source == "repo") {
         if (item.repository == "fedora" || item.repository == "updates")
             score += 950;
@@ -2009,6 +2088,7 @@ void evaluateAndRankSearchResult(SearchResult &item,
         else if (k == "appimage") score += 60;
         else if (k == "archive") score += 45;
         else if (k == "deb") score += 40;
+        else if (k == "flatpakbundle") score += 38;
         else if (k == "flatpakref") score += 35;
         else if (k == "pkg") score += 20;
         else if (k == "script") score -= 80;
@@ -2017,17 +2097,23 @@ void evaluateAndRankSearchResult(SearchResult &item,
     } else if (item.source == "github") {
         score += !item.downloadUrl.isEmpty() ? 670 : 560;
         if (k == "rpm") score += 70;
+        else if (k == "flatpakbundle") score += 55;
         else if (k == "appimage") score += 45;
         else if (k == "archive") score += 30;
         else if (k == "deb") score += 25;
-        score += std::min(35, item.votesOrStars / 500);
+        else if (k == "flatpakref") score += 35;
+        score += std::min(45, item.votesOrStars / 500);
     } else if (item.source == "web") {
         if (k == "webpage") {
             score += 200; // Web pages require scanning or manual browsing — rank below direct installers.
         } else {
-            score += 640; // Direct Linux download link (or scanned from page)
-            if (k == "rpm") score += 60;
-            else if (k == "appimage") score += 35;
+            score += 660; // Direct Linux download link extracted from official site
+            if (k == "rpm") score += 70;
+            else if (k == "flatpakbundle") score += 58;
+            else if (k == "flatpakref") score += 48;
+            else if (k == "appimage") score += 45;
+            else if (k == "deb") score += 25;
+            else if (k == "archive") score += 20;
         }
     }
 
@@ -2037,14 +2123,20 @@ void evaluateAndRankSearchResult(SearchResult &item,
         const QString lname = item.name.toLower();
         const QString ldisp = item.displayName.toLower();
         const QString lrepo = item.repository.toLower();
+        const QString lhost = QUrl(item.url).host().toLower();
         if (lname == needle || ldisp == needle || lrepo == needle)
-            score += 300;
+            score += 320;
         else if (lname == (needle + "-bin") || lname == (needle + "-appimage"))
             score += 260;
         else if (lname.startsWith(needle) || ldisp.startsWith(needle))
-            score += 120;
+            score += 150;
         else if (lname.contains(needle) || ldisp.contains(needle))
-            score += 60;
+            score += 80;
+        if (!lhost.isEmpty() && lhost.contains(needle)) {
+            score += 90;
+            if (lhost.endsWith(".com") || lhost.endsWith(".org") || lhost.endsWith(".io") || lhost.endsWith(".dev"))
+                score += 25;
+        }
     }
 
     item.installScore = score;

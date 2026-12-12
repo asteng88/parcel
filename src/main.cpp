@@ -1,4 +1,4 @@
-// Parcel — search, install, update, and remove apps on Omarchy.
+// Parcel — native Fedora software manager for DNF, COPR, Flatpak, GitHub, and local packages.
 
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -12,6 +12,7 @@
 #include "askpass.h"
 #include "backend.h"
 #include "cli.h"
+#include "modern_icon_provider.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -32,22 +33,25 @@ int main(int argc, char *argv[]) {
         qputenv("QT_QPA_PLATFORMTHEME", "");
     }
 
+    QCoreApplication::setApplicationName("parcel");
+    QCoreApplication::setApplicationVersion("0.3.0");
+    if (!cliMode) {
+        // Set before QGuiApplication initializes platform/portal services so Qt
+        // registers the right desktop ID once instead of re-registering later.
+        QGuiApplication::setDesktopFileName("parcel");
+    }
+
     QGuiApplication app(argc, argv);
-    app.setApplicationName("parcel");
-    app.setApplicationVersion("0.3.0");
 
     if (cliMode)
         return Cli::run(app.arguments());
 
-    // Matches the window to parcel.desktop, so the compositor (Wayland app_id)
-    // and the launcher pick up the installed icon.
-    app.setDesktopFileName("parcel");
     app.setWindowIcon(QIcon(QStringLiteral(":/parcel.png")));
 
     QQuickStyle::setStyle("Material");
 
     // Installed before anything is translated, and every qsTr() binding is
-    // re-evaluated when the Omarchy language changes.
+    // re-evaluated if the language configuration changes.
     Translator translator;
     app.installTranslator(&translator);
 
@@ -55,6 +59,7 @@ int main(int argc, char *argv[]) {
     Backend backend;
 
     QQmlApplicationEngine engine;
+    engine.addImageProvider(QStringLiteral("modernrust"), new ModernIconProvider());
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
     engine.rootContext()->setContextProperty("translator", &translator);
     engine.rootContext()->setContextProperty("theme", &theme);
@@ -63,7 +68,7 @@ int main(int argc, char *argv[]) {
     if (engine.rootObjects().isEmpty())
         return 1;
 
-    // Support opening a local .AppImage or .pkg.tar.* file directly (e.g. `parcel foo.AppImage` or `Exec=parcel %f`).
+    // Support opening a local .rpm, .AppImage, .deb, or archive directly (e.g. `parcel foo.rpm` or `Exec=parcel %f`).
     const QStringList args = app.arguments();
     if (args.size() >= 2 && args[1] != "open") {
         const QString candidate = args[1];

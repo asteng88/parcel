@@ -1,0 +1,10 @@
+ModernIcon 1.0 ModernIcon.qml
+ModernButton 1.0 ModernButton.qml
+SegmentedPill 1.0 SegmentedPill.qml
+FluentSwitch 1.0 FluentSwitch.qml
+ModernChip 1.0 ModernChip.qml
+SectionCard 1.0 SectionCard.qml
+ModernBadge 1.0 ModernBadge.qml
+ModernProgressBar 1.0 ModernProgressBar.qml
+ModernToast 1.0 ModernToast.qml
+PromptCard 1.0 PromptCard.qml

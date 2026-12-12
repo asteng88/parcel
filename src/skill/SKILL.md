@@ -11,7 +11,7 @@ Use `parcel` headlessly (`QT_QPA_PLATFORM=offscreen`) to manage Fedora packages,
 
 - `parcel list [--explicit] [--json]` — list Parcel-tracked apps, versions, lock status, and pending updates.
 - `parcel search <query> [--source all|downloads|repo|copr|flatpak|github|web] [--json]` — search Fedora repos, COPR, Flathub, GitHub Releases, Web, and Downloads.
-- `parcel install <file|pkg>` — install a local `.rpm`, `.AppImage`, `.deb`, Linux archive, `.flatpakref`, or Fedora repo package.
+- `parcel install <file|pkg> [--convert-rpm|--local|--user|--system]` — install or convert a local `.rpm`, `.AppImage`, `.deb`, `.flatpak`, `.flatpakref`, Linux archive, or Fedora repo package.
 - `parcel remove <id|pkg>` — uninstall a tracked app or Fedora package.
 - `parcel check-updates [--json]` / `parcel upgrade [--no-flatpak] [--no-appimage]` — check or apply updates.
 - `parcel downgrade <pkg> [pkg2...] [--list-options] [--json]` — list older versions or downgrade multiple packages together.

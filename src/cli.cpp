@@ -21,13 +21,14 @@ namespace {
 void printUsage(QTextStream &out) {
     out << "Parcel for Fedora (v0.3.0) — Package Manager, Converter & System Utilities\n\n"
         << "Usage:\n"
-        << "  parcel [open|<file>]                       Open GUI (or install a local .rpm / .AppImage / .deb / archive)\n"
+        << "  parcel [open|<file>]                       Open GUI (or install a local .rpm / .AppImage / .deb / .flatpak / archive)\n"
         << "  parcel list [--explicit] [--json]          List apps tracked through Parcel\n"
         << "  parcel discover [--json]                   Discover existing AppImages, ~/.local/opt apps, and Flatpaks\n"
         << "  parcel downloads [--json]                  List installable packages in ~/Downloads\n"
         << "  parcel search <query> [--source all|downloads|repo|copr|flatpak|github|web] [--json]\n"
         << "                                             Search Fedora repos, COPR, Flathub, GitHub, Web, and Downloads\n"
-        << "  parcel install <file|pkg>                  Install a local package file or Fedora repo package\n"
+        << "  parcel install <file|pkg> [--convert-rpm|--local|--user|--system]\n"
+        << "                                             Install or convert a local package file (.rpm/.deb/.AppImage/.flatpak/.flatpakref/archive) or Fedora repo package\n"
         << "  parcel remove <id|pkg>                     Uninstall a tracked app or Fedora package\n"
         << "  parcel check-updates [--json]              Check tracked apps for updates\n"
         << "  parcel upgrade [--no-flatpak] [--no-appimage]\n"
@@ -230,6 +231,10 @@ int run(const QStringList &args) {
 
     if (cmd == "install") {
         QString target;
+        const bool convertRpm = args.contains("--convert-rpm");
+        const bool localExtract = args.contains("--local");
+        const bool fpSystem = args.contains("--system");
+        const bool fpUser = args.contains("--user");
         for (int i = 2; i < args.size(); ++i) {
             if (args[i].startsWith("--"))
                 continue;
@@ -242,7 +247,25 @@ int run(const QStringList &args) {
         }
         return runAsyncOp(backend, out, err, [&]() {
             if (QFileInfo::exists(target) || target.startsWith("file://")) {
-                backend.installLocalFile(target);
+                QString mode;
+                const QString kind = Parsers::classifyFilename(QFileInfo(target).fileName());
+                if (convertRpm) {
+                    if (kind == "flatpakbundle" || kind == "flatpakref") mode = QStringLiteral("flatpak_pkg");
+                    else if (kind == "deb") mode = QStringLiteral("deb_pkg");
+                    else if (kind == "appimage") mode = QStringLiteral("appimage_pkg");
+                    else if (kind == "archive") mode = QStringLiteral("archive_pkg");
+                } else if (localExtract) {
+                    if (kind == "flatpakbundle" || kind == "flatpakref") mode = QStringLiteral("flatpak_local");
+                    else if (kind == "deb") mode = QStringLiteral("deb_local");
+                    else if (kind == "rpm") mode = QStringLiteral("rpm_local");
+                    else if (kind == "appimage") mode = QStringLiteral("appimage_local");
+                    else if (kind == "archive") mode = QStringLiteral("archive_local");
+                } else if (fpSystem && (kind == "flatpakbundle" || kind == "flatpakref")) {
+                    mode = QStringLiteral("flatpak_system");
+                } else if (fpUser && (kind == "flatpakbundle" || kind == "flatpakref")) {
+                    mode = QStringLiteral("flatpak_user");
+                }
+                backend.installLocalFile(target, mode);
             } else {
                 QVariantMap item{
                     {"id", "repo:" + target},
