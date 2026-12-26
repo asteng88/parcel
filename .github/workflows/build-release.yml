@@ -1,0 +1,189 @@
+name: Build & Release Parcel
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: Build & Test (Linux Qt 6)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Qt 6 & C++17 build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential qmake6 qt6-base-dev qt6-declarative-dev \
+            qt6-wayland-dev qml6-module-qtquick qml6-module-qtquick-controls \
+            qml6-module-qtquick-layouts libarchive-dev libgl1-mesa-dev
+
+      - name: Run C++ test suite
+        run: ./bin/test
+
+  build-linux:
+    name: Build Linux AppImage, DEB, RPM & Arch PKGBUILD Bundle
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Qt 6 & Linux packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential qmake6 qt6-base-dev qt6-declarative-dev \
+            qt6-wayland-dev qml6-module-qtquick qml6-module-qtquick-controls \
+            qml6-module-qtquick-layouts libarchive-dev libgl1-mesa-dev \
+            rpm desktop-file-utils curl
+
+      - name: Read application version
+        id: version
+        run: |
+          VER="$(grep -E '^pkgver=' pkgbuild/PKGBUILD | cut -d= -f2 | tr -d ' \r\n')"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "Building Parcel v$VER for Linux x86_64"
+
+      - name: Build Parcel binary
+        run: |
+          ./bin/build
+          test -x build/parcel
+
+      - name: Package AppImage, DEB, RPM, and Portable/Arch Bundles
+        run: |
+          set -euo pipefail
+          VER="${{ steps.version.outputs.version }}"
+          mkdir -p release-artifacts
+
+          # 1. Portable tar.gz + Arch PKGBUILD bundle
+          tar -czf "release-artifacts/parcel-${VER}-linux-x86_64-portable.tar.gz" \
+            -C build parcel -C "$PWD" LICENSE README.md pkgbuild
+
+          # 2. AppImage
+          curl -fSL -o /tmp/appimagetool \
+            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+          chmod +x /tmp/appimagetool
+          APPDIR="$(mktemp -d)/Parcel.AppDir"
+          mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" \
+                   "$APPDIR/usr/share/icons/hicolor/scalable/apps"
+          install -m 0755 build/parcel "$APPDIR/usr/bin/parcel"
+          cp pkgbuild/parcel.desktop "$APPDIR/parcel.desktop"
+          cp pkgbuild/parcel.desktop "$APPDIR/usr/share/applications/parcel.desktop"
+          cp pkgbuild/icons/parcel-256.png "$APPDIR/parcel.png"
+          cp pkgbuild/icons/parcel-256.png "$APPDIR/.DirIcon"
+          cp pkgbuild/parcel.svg "$APPDIR/usr/share/icons/hicolor/scalable/apps/parcel.svg"
+          for sz in 32 48 64 128 256 512; do
+            install -D -m 0644 "pkgbuild/icons/parcel-${sz}.png" \
+              "$APPDIR/usr/share/icons/hicolor/${sz}x${sz}/apps/parcel.png"
+          done
+          cat > "$APPDIR/AppRun" <<'EOF'
+          #!/usr/bin/env bash
+          HERE="$(dirname "$(readlink -f "${0}")")"
+          exec "$HERE/usr/bin/parcel" "$@"
+          EOF
+          chmod +x "$APPDIR/AppRun"
+          APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 /tmp/appimagetool \
+            "$APPDIR" "release-artifacts/Parcel-${VER}-linux-x86_64.AppImage"
+
+          # 3. DEB
+          DEB_ROOT="$(mktemp -d)/parcel_${VER}_amd64"
+          mkdir -p "$DEB_ROOT/DEBIAN" "$DEB_ROOT/usr/bin" "$DEB_ROOT/usr/share/applications" \
+                   "$DEB_ROOT/usr/share/doc/parcel" "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps"
+          install -m 0755 build/parcel "$DEB_ROOT/usr/bin/parcel"
+          cp pkgbuild/parcel.desktop "$DEB_ROOT/usr/share/applications/parcel.desktop"
+          cp pkgbuild/parcel.svg "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps/parcel.svg"
+          for sz in 32 48 64 128 256 512; do
+            install -D -m 0644 "pkgbuild/icons/parcel-${sz}.png" \
+              "$DEB_ROOT/usr/share/icons/hicolor/${sz}x${sz}/apps/parcel.png"
+          done
+          cp LICENSE "$DEB_ROOT/usr/share/doc/parcel/copyright"
+          cat > "$DEB_ROOT/DEBIAN/control" <<EOF
+          Package: omarchy-parcel
+          Version: ${VER}
+          Section: utils
+          Priority: optional
+          Architecture: amd64
+          Depends: libqt6core6t64 | libqt6core6, libqt6gui6t64 | libqt6gui6, libqt6qml6, libqt6quick6, hicolor-icon-theme
+          Maintainer: asteng88 <asteng88@msn.com>
+          Homepage: https://github.com/asteng88/parcel
+          Description: Native Omarchy & Arch Linux app installer, Pacman converter, and AUR publisher
+          EOF
+          dpkg-deb --build --root-owner-group "$DEB_ROOT" "release-artifacts/omarchy-parcel_${VER}_amd64.deb"
+
+          # 4. RPM
+          TOPDIR="$(mktemp -d)/rpmbuild"
+          mkdir -p "$TOPDIR"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
+          cat > "$TOPDIR/SPECS/parcel.spec" <<EOF
+          %global debug_package %{nil}
+          %global _build_id_links none
+          %global __brp_strip %{nil}
+          AutoReqProv: no
+          Name: omarchy-parcel
+          Version: ${VER}
+          Release: 1
+          Summary: Native Omarchy & Arch Linux app installer, Pacman converter, and AUR publisher
+          License: MIT
+          URL: https://github.com/asteng88/parcel
+          %description
+          Search, install, convert (.AppImage/.deb/.rpm), and publish apps on Omarchy & Arch Linux.
+          %install
+          install -D -m 0755 "${PWD}/build/parcel" %{buildroot}%{_bindir}/parcel
+          install -D -m 0644 "${PWD}/pkgbuild/parcel.desktop" %{buildroot}%{_datadir}/applications/parcel.desktop
+          install -D -m 0644 "${PWD}/pkgbuild/parcel.svg" %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/parcel.svg
+          for sz in 32 48 64 128 256 512; do
+            install -D -m 0644 "${PWD}/pkgbuild/icons/parcel-\${sz}.png" \
+              "%{buildroot}%{_datadir}/icons/hicolor/\${sz}x\${sz}/apps/parcel.png"
+          done
+          install -D -m 0644 "${PWD}/LICENSE" %{buildroot}%{_datadir}/licenses/%{name}/LICENSE
+          %files
+          %{_bindir}/parcel
+          %{_datadir}/applications/parcel.desktop
+          %{_datadir}/icons/hicolor/scalable/apps/parcel.svg
+          %{_datadir}/icons/hicolor/*/apps/parcel.png
+          %{_datadir}/licenses/%{name}/LICENSE
+          EOF
+          rpmbuild -bb --define "_topdir ${TOPDIR}" --target x86_64 "$TOPDIR/SPECS/parcel.spec"
+          cp "$(find "$TOPDIR/RPMS" -name '*.rpm' | head -n1)" "release-artifacts/omarchy-parcel-${VER}-1.x86_64.rpm"
+
+          # Verify icons inside DEB and RPM
+          dpkg-deb -c "release-artifacts/omarchy-parcel_${VER}_amd64.deb" | grep -q "hicolor/512x512/apps/parcel.png"
+          rpm -qlp "release-artifacts/omarchy-parcel-${VER}-1.x86_64.rpm" | grep -q "hicolor/512x512/apps/parcel.png"
+          ls -lh release-artifacts
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: parcel-linux-x86_64
+          path: release-artifacts/*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-release
+          merge-multiple: true
+
+      - name: Generate SHA256 checksums
+        working-directory: dist-release
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: dist-release/*
